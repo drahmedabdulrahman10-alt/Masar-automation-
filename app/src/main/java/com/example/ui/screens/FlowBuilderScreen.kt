@@ -146,13 +146,28 @@ fun FlowBuilderScreen(
         }
     }
 
-    val requestBack = {
-        if (hasUnsavedChanges) showDiscardDialog = true else onBack()
+    val requestBack = remember(hasUnsavedChanges, onBack) {
+        {
+            if (hasUnsavedChanges) showDiscardDialog = true else onBack()
+        }
     }
 
     BackHandler(enabled = hasUnsavedChanges) {
         showDiscardDialog = true
     }
+
+    val requiredBadges = remember(triggers, conditions, actions) {
+        AutomationFlow(
+            id = flowId,
+            name = "",
+            triggers = triggers,
+            conditions = conditions,
+            actions = actions
+        ).requiredBadges()
+    }
+    val triggerSummaries = remember(triggers) { triggers.map { it.arabicSummary() } }
+    val conditionSummaries = remember(conditions) { conditions.map { it.arabicSummary() } }
+    val actionSummaries = remember(actions) { actions.mapIndexed { idx, action -> "${idx + 1}. ${action.arabicSummary()}" } }
 
     val draftFlow = remember(flowId, existingFlow, name, description, category, isFavorite, matchAllConditions, triggers, conditions, actions) {
         (existingFlow ?: AutomationFlow(id = flowId, name = name)).copy(
@@ -314,7 +329,7 @@ fun FlowBuilderScreen(
                                 Text("تثبيت في المفضلة والويدجت", style = MaterialTheme.typography.bodyMedium)
                                 Switch(checked = isFavorite, onCheckedChange = { isFavorite = it })
                             }
-                            PermissionBadgesRow(badges = draftFlow.requiredBadges())
+                            PermissionBadgesRow(badges = requiredBadges)
                         }
                     }
                 }
@@ -339,11 +354,11 @@ fun FlowBuilderScreen(
                                 color = semantics.onTriggerContainer.copy(alpha = 0.8f)
                             )
                         } else {
-                            triggers.forEachIndexed { idx, trigger ->
+                            triggerSummaries.forEachIndexed { idx, summary ->
                                 EditableBlockRow(
                                     index = idx,
                                     total = triggers.size,
-                                    label = trigger.arabicSummary(),
+                                    label = summary,
                                     onEdit = { editingTriggerIndex = idx },
                                     onMoveUp = { triggers = triggers.swapItems(idx, idx - 1) },
                                     onMoveDown = { triggers = triggers.swapItems(idx, idx + 1) },
@@ -390,11 +405,11 @@ fun FlowBuilderScreen(
                                 color = semantics.onConditionContainer.copy(alpha = 0.8f)
                             )
                         } else {
-                            conditions.forEachIndexed { idx, condition ->
+                            conditionSummaries.forEachIndexed { idx, summary ->
                                 EditableBlockRow(
                                     index = idx,
                                     total = conditions.size,
-                                    label = condition.arabicSummary(),
+                                    label = summary,
                                     onEdit = { editingConditionIndex = idx },
                                     onMoveUp = { conditions = conditions.swapItems(idx, idx - 1) },
                                     onMoveDown = { conditions = conditions.swapItems(idx, idx + 1) },
@@ -427,11 +442,11 @@ fun FlowBuilderScreen(
                                 color = semantics.onActionContainer.copy(alpha = 0.8f)
                             )
                         } else {
-                            actions.forEachIndexed { idx, action ->
+                            actionSummaries.forEachIndexed { idx, summary ->
                                 EditableBlockRow(
                                     index = idx,
                                     total = actions.size,
-                                    label = "${idx + 1}. ${action.arabicSummary()}",
+                                    label = summary,
                                     onEdit = { editingActionIndex = idx },
                                     onMoveUp = { actions = actions.swapItems(idx, idx - 1) },
                                     onMoveDown = { actions = actions.swapItems(idx, idx + 1) },

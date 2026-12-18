@@ -107,6 +107,9 @@ class TriggerDispatcher(
     private val _hasVolumeTriggers = MutableStateFlow(false)
     val hasVolumeTriggers: StateFlow<Boolean> = _hasVolumeTriggers.asStateFlow()
 
+    private val _hasAppEventTriggers = MutableStateFlow(false)
+    val hasAppEventTriggers: StateFlow<Boolean> = _hasAppEventTriggers.asStateFlow()
+
     private var observerJob: Job? = null
 
     fun startObserving() {
@@ -122,6 +125,7 @@ class TriggerDispatcher(
                 .collect { next ->
                     snapshot = next
                     _hasVolumeTriggers.value = next.hasVolumeTriggers
+                    _hasAppEventTriggers.value = next.hasAppEventTriggers
                 }
         }
     }
@@ -131,6 +135,7 @@ class TriggerDispatcher(
         observerJob = null
         snapshot = DispatcherSnapshot()
         _hasVolumeTriggers.value = false
+        _hasAppEventTriggers.value = false
     }
 
     fun canDispatchAppEvents(): Boolean {

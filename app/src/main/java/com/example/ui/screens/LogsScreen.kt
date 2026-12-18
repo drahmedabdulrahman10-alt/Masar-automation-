@@ -235,7 +235,11 @@ fun LogsScreen(
                     )
                 }
             } else {
-                items(filteredLogs, key = { it.id }) { log ->
+                items(
+                    items = filteredLogs,
+                    key = { it.id },
+                    contentType = { "log_card" }
+                ) { log ->
                     ExpandableLogCard(log = log)
                 }
             }
@@ -269,6 +273,9 @@ fun LogsScreen(
 @Composable
 private fun ExpandableLogCard(log: ExecutionLog) {
     var expanded by remember(log.id) { mutableStateOf(false) }
+    val headerSubtitle = remember(log.startedAt, log.durationMillis) {
+        "${formatArabicTimestamp(log.startedAt)} • ${formatArabicDuration(log.durationMillis)}"
+    }
 
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -296,7 +303,7 @@ private fun ExpandableLogCard(log: ExecutionLog) {
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${formatArabicTimestamp(log.startedAt)} • ${formatArabicDuration(log.durationMillis)}",
+                        text = headerSubtitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

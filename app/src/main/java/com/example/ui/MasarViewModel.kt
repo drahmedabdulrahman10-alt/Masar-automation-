@@ -33,6 +33,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -54,14 +56,21 @@ class MasarViewModel(
     private val container: MasarContainer
 ) : ViewModel() {
 
-    private val _permissionsHealth = MutableStateFlow(
-        PermissionsHealthChecker.inspect(container.appContext, container.shizukuManager.refreshStatus())
-    )
+    private val _permissionsHealth = MutableStateFlow(PermissionHealthSnapshot())
     private val _runningFlowIds = MutableStateFlow<Set<String>>(emptySet())
     private val _isTestingShizuku = MutableStateFlow(false)
 
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
+
+    val themeSettings: StateFlow<Pair<ThemeMode, Boolean>> = container.preferencesRepository.preferencesFlow
+        .map { it.themeMode to it.useDynamicColor }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = ThemeMode.SYSTEM to true
+        )
 
     val uiState: StateFlow<MasarUiState> = combine(
         container.flowRepository.observeAllFlows(),
@@ -95,14 +104,22 @@ class MasarViewModel(
         )
     )
 
+    init {
+        refreshPermissionsHealth()
+    }
+
     fun refreshPermissionsHealth() {
-        val shizuku = container.shizukuManager.refreshStatus()
-        val previous = _permissionsHealth.value
-        val snapshot = PermissionsHealthChecker.inspect(container.appContext, shizuku)
-        _permissionsHealth.value = snapshot
-        // Location permissions may have just been granted/revoked: (re)register or drop geofences accordingly.
-        if (previous.geofenceReady != snapshot.geofenceReady) {
-            viewModelScope.launch { runCatching { container.triggerCoordinator.syncNow() } }
+        viewModelScope.launch {
+            val snapshot = withContext(Dispatchers.IO) {
+                val shizuku = container.shizukuManager.refreshStatus()
+                PermissionsHealthChecker.inspect(container.appContext, shizuku)
+            }
+            val previous = _permissionsHealth.value
+            _permissionsHealth.value = snapshot
+            // Location permissions may have just been granted/revoked: (re)register or drop geofences accordingly.
+            if (previous.geofenceReady != snapshot.geofenceReady) {
+                runCatching { container.triggerCoordinator.syncNow() }
+            }
         }
     }
 

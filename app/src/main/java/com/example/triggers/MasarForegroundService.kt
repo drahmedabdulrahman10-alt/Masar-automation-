@@ -201,6 +201,7 @@ class MasarForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        (applicationContext as? MasarApplication)?.ensureNotificationChannels()
         _isRunning.value = true
     }
 

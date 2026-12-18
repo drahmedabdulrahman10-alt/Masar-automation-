@@ -22,11 +22,11 @@ class MainActivity : ComponentActivity() {
             val viewModel: MasarViewModel = viewModel(
                 factory = MasarViewModel.Factory(container)
             )
-            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val themeSettings by viewModel.themeSettings.collectAsStateWithLifecycle()
 
             MasarTheme(
-                themeMode = uiState.preferences.themeMode,
-                dynamicColor = uiState.preferences.useDynamicColor
+                themeMode = themeSettings.first,
+                dynamicColor = themeSettings.second
             ) {
                 MasarAppShell(viewModel = viewModel)
             }

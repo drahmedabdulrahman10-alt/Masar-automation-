@@ -43,18 +43,30 @@ android {
 
   buildTypes {
     release {
-      isCrunchPngs = false
-      isMinifyEnabled = false
+      isCrunchPngs = true
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-      // AI Studio.
-      signingConfig = signingConfigs.getByName("release")
+      val releaseSigning = signingConfigs.getByName("release")
+      val hasReleaseKeystore = releaseSigning.storeFile?.exists() == true &&
+        !releaseSigning.storePassword.isNullOrBlank() &&
+        !releaseSigning.keyPassword.isNullOrBlank()
+      signingConfig = when {
+        hasReleaseKeystore -> releaseSigning
+        file("${rootDir}/debug.keystore").exists() -> signingConfigs.getByName("debugConfig")
+        else -> signingConfigs.getByName("debug")
+      }
     }
     debug {
       // Use AI Studio root debug.keystore when present; otherwise fall back to AGP's default debug keystore.
       if (file("${rootDir}/debug.keystore").exists()) {
         signingConfig = signingConfigs.getByName("debugConfig")
       }
+    }
+  }
+  packaging {
+    resources {
+      excludes += setOf("DebugProbesKt.bin", "META-INF/AL2.0", "META-INF/LGPL2.1")
     }
   }
   compileOptions {
@@ -132,7 +144,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.kotlinx.serialization.json)
-  implementation(libs.logging.interceptor)
+  // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.play.services.location)

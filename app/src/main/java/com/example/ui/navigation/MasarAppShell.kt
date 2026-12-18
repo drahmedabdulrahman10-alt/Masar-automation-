@@ -96,13 +96,15 @@ fun MasarAppShell(viewModel: MasarViewModel) {
             dest.hasRoute<SettingsRoute>()
     } ?: true
 
-    val navigateToTab: (Any) -> Unit = { route ->
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                saveState = true
+    val navigateToTab: (Any) -> Unit = remember(navController) {
+        { route: Any ->
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
             }
-            launchSingleTop = true
-            restoreState = true
         }
     }
 
@@ -187,23 +189,31 @@ fun MasarAppShell(viewModel: MasarViewModel) {
                     modifier = Modifier.weight(1f)
                 ) {
                     composable<FlowsRoute> {
+                        val onEditFlow = remember(navController) {
+                            { id: String -> navController.navigate(FlowBuilderRoute(flowId = id)) }
+                        }
+                        val onViewFlowLogs = remember(navController, navigateToTab) {
+                            { flow: com.example.domain.model.AutomationFlow ->
+                                logsFilterFlowId = flow.id
+                                logsFilterFlowName = flow.name
+                                navigateToTab(LogsRoute)
+                            }
+                        }
+                        val onOpenTemplates = remember(navigateToTab) { { navigateToTab(TemplatesRoute) } }
+                        val onOpenSettings = remember(navigateToTab) { { navigateToTab(SettingsRoute) } }
                         FlowsScreen(
                             state = state,
                             onToggleEngine = viewModel::setEngineEnabled,
                             onToggleFlowEnabled = viewModel::toggleFlowEnabled,
                             onToggleFavorite = viewModel::toggleFlowFavorite,
                             onTestRunFlow = viewModel::testRunFlow,
-                            onEditFlow = { id -> navController.navigate(FlowBuilderRoute(flowId = id)) },
+                            onEditFlow = onEditFlow,
                             onDuplicateFlow = viewModel::duplicateFlow,
                             onShareFlow = viewModel::shareFlow,
-                            onViewFlowLogs = { flow ->
-                                logsFilterFlowId = flow.id
-                                logsFilterFlowName = flow.name
-                                navigateToTab(LogsRoute)
-                            },
+                            onViewFlowLogs = onViewFlowLogs,
                             onDeleteFlow = viewModel::deleteFlow,
-                            onOpenTemplates = { navigateToTab(TemplatesRoute) },
-                            onOpenSettings = { navigateToTab(SettingsRoute) }
+                            onOpenTemplates = onOpenTemplates,
+                            onOpenSettings = onOpenSettings
                         )
                     }
 
@@ -217,15 +227,18 @@ fun MasarAppShell(viewModel: MasarViewModel) {
                     }
 
                     composable<LogsRoute> {
+                        val onClearFlowFilter = remember {
+                            {
+                                logsFilterFlowId = null
+                                logsFilterFlowName = null
+                            }
+                        }
                         LogsScreen(
                             logs = state.logs,
                             onClearLogs = viewModel::clearAllLogs,
                             filterFlowId = logsFilterFlowId,
                             filterFlowName = logsFilterFlowName,
-                            onClearFlowFilter = {
-                                logsFilterFlowId = null
-                                logsFilterFlowName = null
-                            }
+                            onClearFlowFilter = onClearFlowFilter
                         )
                     }
 

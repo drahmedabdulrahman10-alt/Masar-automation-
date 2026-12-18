@@ -100,6 +100,7 @@ class Batch3PerformanceUxFixesTest {
                 }
             }
             assertFalse(triggerDispatcher.hasVolumeTriggers.value)
+            assertFalse(triggerDispatcher.hasAppEventTriggers.value)
             assertFalse(triggerDispatcher.canDispatchNotifications())
             assertFalse(triggerDispatcher.canDispatchVolumeButtons())
 
@@ -119,6 +120,7 @@ class Batch3PerformanceUxFixesTest {
 
             withTimeout(3_000L) {
                 triggerDispatcher.hasVolumeTriggers.first { it }
+                triggerDispatcher.hasAppEventTriggers.first { it }
             }
             assertTrue(triggerDispatcher.canDispatchAppEvents())
             assertTrue(triggerDispatcher.canDispatchVolumeButtons())
@@ -128,6 +130,7 @@ class Batch3PerformanceUxFixesTest {
             preferencesRepository.setEngineEnabled(false)
             withTimeout(3_000L) {
                 triggerDispatcher.hasVolumeTriggers.first { !it }
+                triggerDispatcher.hasAppEventTriggers.first { !it }
             }
             assertFalse(triggerDispatcher.canDispatchAppEvents())
             assertFalse(triggerDispatcher.canDispatchNotifications())

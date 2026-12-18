@@ -228,7 +228,11 @@ fun FlowsScreen(
                     )
                 }
             } else {
-                items(filteredFlows, key = { it.id }) { flow ->
+                items(
+                    items = filteredFlows,
+                    key = { it.id },
+                    contentType = { "flow_card" }
+                ) { flow ->
                     AutomationFlowCard(
                         flow = flow,
                         engineEnabled = state.preferences.engineEnabled,
@@ -284,12 +288,16 @@ private fun EngineStatusHeader(
     onOpenSettings: () -> Unit
 ) {
     val semantics = LocalMasarSemantics.current
-    val gradient = Brush.linearGradient(
-        colors = listOf(
-            MaterialTheme.colorScheme.primaryContainer,
-            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
+    val secondaryContainer = MaterialTheme.colorScheme.secondaryContainer
+    val gradient = remember(primaryContainer, secondaryContainer) {
+        Brush.linearGradient(
+            colors = listOf(
+                primaryContainer,
+                secondaryContainer.copy(alpha = 0.85f)
+            )
         )
-    )
+    }
 
     Surface(
         shape = RoundedCornerShape(24.dp),
@@ -417,6 +425,32 @@ private fun AutomationFlowCard(
 ) {
     val isActive = flow.isEnabled && engineEnabled
     var menuExpanded by remember(flow.id) { mutableStateOf(false) }
+    val requiredBadges = remember(flow.triggers, flow.conditions, flow.actions) {
+        flow.requiredBadges()
+    }
+    val firstTriggerSummary = remember(flow.triggers) {
+        flow.triggers.firstOrNull()?.let { trigger ->
+            val extra = if (flow.triggers.size > 1) " (+${flow.triggers.size - 1})" else ""
+            "${trigger.arabicSummary()}$extra"
+        }
+    }
+    val firstConditionSummary = remember(flow.conditions) {
+        flow.conditions.firstOrNull()?.let { condition ->
+            val extra = if (flow.conditions.size > 1) " (+${flow.conditions.size - 1})" else ""
+            "${condition.arabicSummary()}$extra"
+        }
+    }
+    val firstActionSummary = remember(flow.actions) {
+        flow.actions.firstOrNull()?.let { action ->
+            val extra = if (flow.actions.size > 1) " (+${flow.actions.size - 1})" else ""
+            "${action.arabicSummary()}$extra"
+        }
+    }
+    val footerText = remember(flow.lastRunAt, flow.runCount, flow.category) {
+        val runCountNote = if (flow.runCount > 0) " • ${formatArabicRunCount(flow.runCount)}" else ""
+        flow.lastRunAt?.let { "آخر تشغيل: ${formatArabicTimestamp(it)}$runCountNote" }
+            ?: if (flow.runCount > 0) "${flow.category.arabicLabel}$runCountNote" else flow.category.arabicLabel
+    }
 
     Surface(
         shape = RoundedCornerShape(22.dp),
@@ -480,32 +514,29 @@ private fun AutomationFlowCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                flow.triggers.firstOrNull()?.let { trigger ->
-                    val extra = if (flow.triggers.size > 1) " (+${flow.triggers.size - 1})" else ""
+                firstTriggerSummary?.let { summary ->
                     FlowStageChip(
                         kind = FlowStageKind.TRIGGER,
-                        text = "${trigger.arabicSummary()}$extra"
+                        text = summary
                     )
                 }
-                flow.conditions.firstOrNull()?.let { condition ->
-                    val extra = if (flow.conditions.size > 1) " (+${flow.conditions.size - 1})" else ""
+                firstConditionSummary?.let { summary ->
                     FlowStageChip(
                         kind = FlowStageKind.CONDITION,
-                        text = "${condition.arabicSummary()}$extra"
+                        text = summary
                     )
                 }
-                flow.actions.firstOrNull()?.let { action ->
-                    val extra = if (flow.actions.size > 1) " (+${flow.actions.size - 1})" else ""
+                firstActionSummary?.let { summary ->
                     FlowStageChip(
                         kind = FlowStageKind.ACTION,
-                        text = "${action.arabicSummary()}$extra"
+                        text = summary
                     )
                 }
             }
 
             // Friendly Permission Badges (with live warning & jump to Settings when missing)
             PermissionBadgesRow(
-                badges = flow.requiredBadges(),
+                badges = requiredBadges,
                 health = permissionsHealth,
                 onMissingPermissionClick = onOpenSettings
             )
@@ -531,10 +562,8 @@ private fun AutomationFlowCard(
                     flow.lastRunStatus?.let { status ->
                         ExecutionStatusBadge(status = status)
                     }
-                    val runCountNote = if (flow.runCount > 0) " • ${formatArabicRunCount(flow.runCount)}" else ""
                     Text(
-                        text = flow.lastRunAt?.let { "آخر تشغيل: ${formatArabicTimestamp(it)}$runCountNote" }
-                            ?: if (flow.runCount > 0) "${flow.category.arabicLabel}$runCountNote" else flow.category.arabicLabel,
+                        text = footerText,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

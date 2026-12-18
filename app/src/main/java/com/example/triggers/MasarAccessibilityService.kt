@@ -22,6 +22,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -66,20 +68,33 @@ class MasarAccessibilityService : AccessibilityService(), AccessibilityActionBri
         keyFilterObserverJob?.cancel()
         val triggerDispatcher = dispatcher() ?: return
         keyFilterObserverJob = serviceScope.launch {
-            triggerDispatcher.hasVolumeTriggers.collectLatest { enableKeyFilter ->
-                runCatching {
-                    val info = serviceInfo ?: return@collectLatest
-                    val updatedFlags = if (enableKeyFilter) {
-                        info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
-                    } else {
-                        info.flags and AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS.inv()
-                    }
-                    if (info.flags != updatedFlags) {
-                        info.flags = updatedFlags
-                        serviceInfo = info
+            combine(
+                triggerDispatcher.hasVolumeTriggers,
+                triggerDispatcher.hasAppEventTriggers
+            ) { enableKeyFilter, enableAppEvents ->
+                enableKeyFilter to enableAppEvents
+            }
+                .distinctUntilChanged()
+                .collectLatest { (enableKeyFilter, enableAppEvents) ->
+                    runCatching {
+                        val info = serviceInfo ?: return@collectLatest
+                        val updatedFlags = if (enableKeyFilter) {
+                            info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+                        } else {
+                            info.flags and AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS.inv()
+                        }
+                        val updatedEventTypes = if (enableAppEvents) {
+                            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                        } else {
+                            0
+                        }
+                        if (info.flags != updatedFlags || info.eventTypes != updatedEventTypes) {
+                            info.flags = updatedFlags
+                            info.eventTypes = updatedEventTypes
+                            serviceInfo = info
+                        }
                     }
                 }
-            }
         }
     }
 
