@@ -1,6 +1,7 @@
 package com.example.triggers
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Path
@@ -20,6 +21,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -50,6 +52,7 @@ class MasarAccessibilityService : AccessibilityService(), AccessibilityActionBri
 
     private var currentForegroundPackage: String? = null
     private var longPressJob: Job? = null
+    private var keyFilterObserverJob: Job? = null
     private var longPressFiredForCurrentHold: Boolean = false
     private var lastQuickTapKeyCode: Int = -1
     private var lastQuickTapTimeMs: Long = 0L
@@ -60,14 +63,35 @@ class MasarAccessibilityService : AccessibilityService(), AccessibilityActionBri
     override fun onServiceConnected() {
         super.onServiceConnected()
         AccessibilityBridgeHolder.attach(this)
+        keyFilterObserverJob?.cancel()
+        val triggerDispatcher = dispatcher() ?: return
+        keyFilterObserverJob = serviceScope.launch {
+            triggerDispatcher.hasVolumeTriggers.collectLatest { enableKeyFilter ->
+                runCatching {
+                    val info = serviceInfo ?: return@collectLatest
+                    val updatedFlags = if (enableKeyFilter) {
+                        info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+                    } else {
+                        info.flags and AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS.inv()
+                    }
+                    if (info.flags != updatedFlags) {
+                        info.flags = updatedFlags
+                        serviceInfo = info
+                    }
+                }
+            }
+        }
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        keyFilterObserverJob?.cancel()
+        keyFilterObserverJob = null
         AccessibilityBridgeHolder.detach(this)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        keyFilterObserverJob?.cancel()
         AccessibilityBridgeHolder.detach(this)
         serviceScope.cancel()
         super.onDestroy()
@@ -87,6 +111,7 @@ class MasarAccessibilityService : AccessibilityService(), AccessibilityActionBri
 
         currentForegroundPackage = newPkg
         val triggerDispatcher = dispatcher() ?: return
+        if (!triggerDispatcher.canDispatchAppEvents()) return
 
         if (!prevPkg.isNullOrBlank()) {
             triggerDispatcher.dispatchAppEvent(packageName = prevPkg, launched = false)
@@ -96,6 +121,9 @@ class MasarAccessibilityService : AccessibilityService(), AccessibilityActionBri
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
         if (event == null) return false
+        val triggerDispatcher = dispatcher() ?: return false
+        if (!triggerDispatcher.canDispatchVolumeButtons()) return false
+
         val direction = when (event.keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP -> VolumeKeyDirection.VOLUME_UP
             KeyEvent.KEYCODE_VOLUME_DOWN -> VolumeKeyDirection.VOLUME_DOWN
@@ -110,7 +138,7 @@ class MasarAccessibilityService : AccessibilityService(), AccessibilityActionBri
                     longPressJob = serviceScope.launch {
                         delay(LONG_PRESS_THRESHOLD_MS)
                         longPressFiredForCurrentHold = true
-                        dispatcher()?.dispatchVolumeButton(direction, VolumeKeyPressType.LONG_PRESS)
+                        triggerDispatcher.dispatchVolumeButton(direction, VolumeKeyPressType.LONG_PRESS)
                     }
                 }
             }
@@ -126,7 +154,7 @@ class MasarAccessibilityService : AccessibilityService(), AccessibilityActionBri
                     ) {
                         lastQuickTapKeyCode = -1
                         lastQuickTapTimeMs = 0L
-                        dispatcher()?.dispatchVolumeButton(direction, VolumeKeyPressType.DOUBLE_PRESS)
+                        triggerDispatcher.dispatchVolumeButton(direction, VolumeKeyPressType.DOUBLE_PRESS)
                     } else {
                         lastQuickTapKeyCode = event.keyCode
                         lastQuickTapTimeMs = now

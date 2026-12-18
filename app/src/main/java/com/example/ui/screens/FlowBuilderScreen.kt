@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,11 +27,15 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FilterAlt
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -42,6 +47,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -55,6 +61,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.AutomationFlow
 import com.example.domain.model.Condition
@@ -75,30 +82,81 @@ import java.util.UUID
 fun FlowBuilderScreen(
     existingFlow: AutomationFlow?,
     onBack: () -> Unit,
-    onSave: (AutomationFlow) -> Unit
+    onSave: (AutomationFlow) -> Unit,
+    runningFlowIds: Set<String> = emptySet(),
+    onTestRunDraft: ((AutomationFlow, Boolean) -> Unit)? = null
 ) {
     val semantics = LocalMasarSemantics.current
 
+    val flowId = remember(existingFlow?.id) { existingFlow?.id ?: UUID.randomUUID().toString() }
+    val initialTriggers = remember(existingFlow?.id) { existingFlow?.triggers ?: listOf(Trigger.Manual()) }
     var name by remember(existingFlow?.id) { mutableStateOf(existingFlow?.name ?: "") }
     var description by remember(existingFlow?.id) { mutableStateOf(existingFlow?.description ?: "") }
     var category by remember(existingFlow?.id) { mutableStateOf(existingFlow?.category ?: FlowCategory.CUSTOM) }
     var isFavorite by remember(existingFlow?.id) { mutableStateOf(existingFlow?.isFavorite ?: false) }
     var matchAllConditions by remember(existingFlow?.id) { mutableStateOf(existingFlow?.matchAllConditions ?: true) }
-    var triggers by remember(existingFlow?.id) { mutableStateOf(existingFlow?.triggers ?: listOf(Trigger.Manual())) }
+    var triggers by remember(existingFlow?.id) { mutableStateOf(initialTriggers) }
     var conditions by remember(existingFlow?.id) { mutableStateOf(existingFlow?.conditions ?: emptyList()) }
     var actions by remember(existingFlow?.id) { mutableStateOf(existingFlow?.actions ?: emptyList()) }
 
     var showTriggerPicker by remember { mutableStateOf(false) }
+    var pendingNewTrigger by remember { mutableStateOf<Trigger?>(null) }
     var editingTriggerIndex by remember { mutableStateOf<Int?>(null) }
 
     var showConditionPicker by remember { mutableStateOf(false) }
+    var pendingNewCondition by remember { mutableStateOf<Condition?>(null) }
     var editingConditionIndex by remember { mutableStateOf<Int?>(null) }
 
     var showActionPicker by remember { mutableStateOf(false) }
+    var pendingNewAction by remember { mutableStateOf<FlowAction?>(null) }
     var editingActionIndex by remember { mutableStateOf<Int?>(null) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
+    var showTestMenu by remember { mutableStateOf(false) }
 
-    val draftFlow = remember(name, description, category, isFavorite, matchAllConditions, triggers, conditions, actions) {
-        (existingFlow ?: AutomationFlow(id = UUID.randomUUID().toString(), name = name)).copy(
+    val hasUnsavedChanges = remember(
+        existingFlow,
+        initialTriggers,
+        name,
+        description,
+        category,
+        isFavorite,
+        matchAllConditions,
+        triggers,
+        conditions,
+        actions
+    ) {
+        if (existingFlow == null) {
+            name.isNotBlank() ||
+                description.isNotBlank() ||
+                category != FlowCategory.CUSTOM ||
+                isFavorite ||
+                !matchAllConditions ||
+                triggers != initialTriggers ||
+                conditions.isNotEmpty() ||
+                actions.isNotEmpty()
+        } else {
+            name != existingFlow.name ||
+                description != existingFlow.description ||
+                category != existingFlow.category ||
+                isFavorite != existingFlow.isFavorite ||
+                matchAllConditions != existingFlow.matchAllConditions ||
+                triggers != existingFlow.triggers ||
+                conditions != existingFlow.conditions ||
+                actions != existingFlow.actions
+        }
+    }
+
+    val requestBack = {
+        if (hasUnsavedChanges) showDiscardDialog = true else onBack()
+    }
+
+    BackHandler(enabled = hasUnsavedChanges) {
+        showDiscardDialog = true
+    }
+
+    val draftFlow = remember(flowId, existingFlow, name, description, category, isFavorite, matchAllConditions, triggers, conditions, actions) {
+        (existingFlow ?: AutomationFlow(id = flowId, name = name)).copy(
+            id = flowId,
             name = name.trim().ifBlank { "مهمة بدون عنوان" },
             description = description.trim(),
             category = category,
@@ -114,11 +172,15 @@ fun FlowBuilderScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(if (existingFlow == null) "إنشاء مهمة جديدة" else "تعديل المهمة")
+                    Text(
+                        text = if (existingFlow == null) "إنشاء مهمة جديدة" else "تعديل المهمة",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 },
                 navigationIcon = {
                     IconButton(
-                        onClick = onBack,
+                        onClick = requestBack,
                         modifier = Modifier.testTag("builder_back_button")
                     ) {
                         Icon(
@@ -128,14 +190,63 @@ fun FlowBuilderScreen(
                     }
                 },
                 actions = {
+                    if (onTestRunDraft != null) {
+                        val isTestingThis = flowId in runningFlowIds
+                        Box {
+                            FilledTonalButton(
+                                onClick = {
+                                    if (conditions.isEmpty()) {
+                                        onTestRunDraft(draftFlow, false)
+                                    } else {
+                                        showTestMenu = true
+                                    }
+                                },
+                                enabled = actions.isNotEmpty() && !isTestingThis,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .testTag("builder_test_button")
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("تجربة")
+                                if (conditions.isNotEmpty()) {
+                                    Icon(Icons.Rounded.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = showTestMenu,
+                                onDismissRequest = { showTestMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("تجربة عادية (مع فحص الشروط)") },
+                                    leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
+                                    onClick = {
+                                        showTestMenu = false
+                                        onTestRunDraft(draftFlow, false)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("تجربة فورية (تخطي الشروط)") },
+                                    leadingIcon = { Icon(Icons.Rounded.Bolt, contentDescription = null) },
+                                    onClick = {
+                                        showTestMenu = false
+                                        onTestRunDraft(draftFlow, true)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
                     Button(
                         onClick = {
                             onSave(draftFlow)
                             onBack()
                         },
-                        enabled = triggers.isNotEmpty(),
+                        enabled = triggers.isNotEmpty() && actions.isNotEmpty(),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         modifier = Modifier
-                            .padding(end = 12.dp)
+                            .padding(end = 10.dp)
                             .testTag("builder_save_button")
                     ) {
                         Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -311,7 +422,7 @@ fun FlowBuilderScreen(
                     ) {
                         if (actions.isEmpty()) {
                             Text(
-                                "أضف إجراءً أو أكثر (صوت، عدم إزعاج، Shizuku، Webhook، انتظار، If/Else...).",
+                                "أضف إجراءً واحداً على الأقل لتفعيل الحفظ (صوت، عدم إزعاج، Shizuku، Webhook، انتظار، If/Else...).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = semantics.onActionContainer.copy(alpha = 0.8f)
                             )
@@ -336,14 +447,24 @@ fun FlowBuilderScreen(
         }
     }
 
-    // Pickers & Config Dialogs
+    // Pickers & Config Dialogs (new blocks are staged in pendingNew* and committed only on Save)
     if (showTriggerPicker) {
         TriggerTypePickerDialog(
             onDismiss = { showTriggerPicker = false },
             onPicked = { picked ->
                 showTriggerPicker = false
-                triggers = triggers + picked
-                editingTriggerIndex = triggers.lastIndex
+                pendingNewTrigger = picked
+            }
+        )
+    }
+
+    pendingNewTrigger?.let { draft ->
+        TriggerConfigDialog(
+            initial = draft,
+            onDismiss = { pendingNewTrigger = null },
+            onSave = { saved ->
+                triggers = triggers + saved
+                pendingNewTrigger = null
             }
         )
     }
@@ -366,8 +487,18 @@ fun FlowBuilderScreen(
             onDismiss = { showConditionPicker = false },
             onPicked = { picked ->
                 showConditionPicker = false
-                conditions = conditions + picked
-                editingConditionIndex = conditions.lastIndex
+                pendingNewCondition = picked
+            }
+        )
+    }
+
+    pendingNewCondition?.let { draft ->
+        ConditionConfigDialog(
+            initial = draft,
+            onDismiss = { pendingNewCondition = null },
+            onSave = { saved ->
+                conditions = conditions + saved
+                pendingNewCondition = null
             }
         )
     }
@@ -390,8 +521,18 @@ fun FlowBuilderScreen(
             onDismiss = { showActionPicker = false },
             onPicked = { picked ->
                 showActionPicker = false
-                actions = actions + picked
-                editingActionIndex = actions.lastIndex
+                pendingNewAction = picked
+            }
+        )
+    }
+
+    pendingNewAction?.let { draft ->
+        ActionConfigDialog(
+            initial = draft,
+            onDismiss = { pendingNewAction = null },
+            onSave = { saved ->
+                actions = actions + saved
+                pendingNewAction = null
             }
         )
     }
@@ -407,6 +548,29 @@ fun FlowBuilderScreen(
                 }
             )
         }
+    }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text("تجاهل التعديلات غير المحفوظة؟") },
+            text = { Text("لديك تغييرات لم تُحفظ بعد في هذه المهمة. هل تريد الخروج وتجاهلها؟") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardDialog = false
+                        onBack()
+                    }
+                ) {
+                    Text("تجاهل والخروج", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) {
+                    Text("متابعة التعديل")
+                }
+            }
+        )
     }
 }
 

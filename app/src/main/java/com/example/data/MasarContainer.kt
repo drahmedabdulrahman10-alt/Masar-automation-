@@ -47,7 +47,8 @@ class MasarContainer(context: Context) {
         JsonBackupManager(
             context = appContext,
             flowRepository = flowRepository,
-            variableRepository = variableRepository
+            variableRepository = variableRepository,
+            database = database
         )
     }
 

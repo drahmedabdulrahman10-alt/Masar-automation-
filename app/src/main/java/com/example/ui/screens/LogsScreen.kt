@@ -21,15 +21,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,19 +52,42 @@ import com.example.domain.model.ExecutionLog
 import com.example.domain.model.ExecutionStatus
 import com.example.ui.components.ExecutionStatusBadge
 import com.example.ui.components.MasarEmptyState
+import com.example.ui.components.formatArabicDuration
 import com.example.ui.components.formatArabicTimestamp
 
 @Composable
 fun LogsScreen(
     logs: List<ExecutionLog>,
     onClearLogs: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    filterFlowId: String? = null,
+    filterFlowName: String? = null,
+    onClearFlowFilter: (() -> Unit)? = null
 ) {
     var selectedStatus by remember { mutableStateOf<ExecutionStatus?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
     var confirmClear by remember { mutableStateOf(false) }
 
-    val filteredLogs = remember(logs, selectedStatus) {
-        if (selectedStatus == null) logs else logs.filter { it.status == selectedStatus }
+    val baseLogs = remember(logs, filterFlowId) {
+        if (filterFlowId == null) logs else logs.filter { it.flowId == filterFlowId }
+    }
+
+    val statusCounts = remember(baseLogs) { baseLogs.groupingBy { it.status }.eachCount() }
+
+    val filteredLogs = remember(baseLogs, selectedStatus, searchQuery) {
+        val q = searchQuery.trim()
+        baseLogs.filter { log ->
+            val statusOk = selectedStatus == null || log.status == selectedStatus
+            if (!statusOk) return@filter false
+            if (q.isEmpty()) return@filter true
+            log.flowName.contains(q, ignoreCase = true) ||
+                log.triggerSummary.contains(q, ignoreCase = true) ||
+                log.summaryMessage.contains(q, ignoreCase = true) ||
+                log.steps.any {
+                    it.detail.contains(q, ignoreCase = true) ||
+                        it.blockTitle.contains(q, ignoreCase = true)
+                }
+        }
     }
 
     Box(
@@ -112,13 +139,71 @@ fun LogsScreen(
                 }
             }
 
+            if (filterFlowId != null) {
+                item(key = "flow_filter_banner") {
+                    val resolvedName = filterFlowName
+                        ?: baseLogs.firstOrNull()?.flowName
+                        ?: "مهمة محددة"
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("logs_flow_filter_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "سجل المهمة: «$resolvedName» (${baseLogs.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { onClearFlowFilter?.invoke() }) {
+                                Text("عرض الكل ✕")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (baseLogs.isNotEmpty()) {
+                item(key = "logs_search") {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("ابحث في السجلات (المهمة أو الخطوة)...") },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        trailingIcon = if (searchQuery.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "مسح البحث")
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("logs_search_input")
+                    )
+                }
+            }
+
             item(key = "log_filters") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
                         FilterChip(
                             selected = selectedStatus == null,
                             onClick = { selectedStatus = null },
-                            label = { Text("الكل (${logs.size})") }
+                            label = { Text("الكل (${baseLogs.size})") }
                         )
                     }
                     items(ExecutionStatus.entries, key = { it.name }) { status ->
@@ -127,7 +212,7 @@ fun LogsScreen(
                             onClick = {
                                 selectedStatus = if (selectedStatus == status) null else status
                             },
-                            label = { Text(status.arabicLabel) }
+                            label = { Text("${status.arabicLabel} (${statusCounts[status] ?: 0})") }
                         )
                     }
                 }
@@ -137,8 +222,16 @@ fun LogsScreen(
                 item(key = "empty_logs") {
                     MasarEmptyState(
                         icon = Icons.Outlined.History,
-                        title = "لا توجد سجلات تنفيذ حتى الآن",
-                        subtitle = "عند تشغيل أي مهمة تلقائياً أو الضغط على «تجربة»، سيظهر هنا التتبع الكامل لكل خطوة."
+                        title = when {
+                            logs.isEmpty() -> "لا توجد سجلات تنفيذ حتى الآن"
+                            baseLogs.isEmpty() -> "لا توجد سجلات لهذه المهمة بعد"
+                            else -> "لا توجد سجلات مطابقة"
+                        },
+                        subtitle = if (baseLogs.isEmpty()) {
+                            "عند تشغيل المهمة تلقائياً أو الضغط على «تجربة»، سيظهر هنا التتبع الكامل لكل خطوة."
+                        } else {
+                            "جرّب تغيير الفلتر أو مسح نص البحث."
+                        }
                     )
                 }
             } else {
@@ -203,7 +296,7 @@ private fun ExpandableLogCard(log: ExecutionLog) {
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${formatArabicTimestamp(log.startedAt)} • ${log.durationMillis} مللي ثانية",
+                        text = "${formatArabicTimestamp(log.startedAt)} • ${formatArabicDuration(log.durationMillis)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

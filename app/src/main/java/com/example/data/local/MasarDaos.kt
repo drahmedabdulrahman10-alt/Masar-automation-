@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -92,6 +93,9 @@ interface ExecutionLogDao {
     @Query("SELECT * FROM execution_logs WHERE flowId = :flowId ORDER BY startedAt DESC LIMIT :limit")
     fun observeLogsForFlow(flowId: String, limit: Int = 50): Flow<List<ExecutionLogEntity>>
 
+    @Query("SELECT COUNT(*) FROM execution_logs")
+    suspend fun countLogs(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertLog(log: ExecutionLogEntity): Long
 
@@ -107,4 +111,17 @@ interface ExecutionLogDao {
         """
     )
     suspend fun trimOldLogs(keepCount: Int = 500)
+
+    @Transaction
+    suspend fun insertAndTrimIfNeeded(
+        log: ExecutionLogEntity,
+        keepCount: Int = 500,
+        trimSlack: Int = 25
+    ): Long {
+        val insertedId = insertLog(log)
+        if (countLogs() > keepCount + trimSlack) {
+            trimOldLogs(keepCount)
+        }
+        return insertedId
+    }
 }

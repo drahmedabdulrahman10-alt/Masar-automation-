@@ -12,8 +12,15 @@ import com.example.domain.engine.ExecutionContext
 import com.example.domain.model.AudioStreamType
 import com.example.domain.model.FlowAction
 import com.example.domain.model.RingerModeOption
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
@@ -175,8 +182,47 @@ class KeepScreenOnExecutor(private val context: Context) {
 
 /**
  * Action #4: Speak custom Arabic or English text using Android TextToSpeech.
+ * Keeps a warm instance cached for 30s of inactivity to avoid Binder cold-start latency on repeated runs.
  */
 class TextToSpeechExecutor(private val context: Context) {
+
+    companion object {
+        private const val IDLE_SHUTDOWN_MS = 30_000L
+    }
+
+    private val ttsScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val ttsMutex = Mutex()
+    private var cachedTts: TextToSpeech? = null
+    private var idleShutdownJob: Job? = null
+
+    fun shutdownNow() {
+        ttsScope.launch {
+            ttsMutex.withLock {
+                idleShutdownJob?.cancel()
+                idleShutdownJob = null
+                releaseCachedTtsLocked()
+            }
+        }
+    }
+
+    private fun releaseCachedTtsLocked() {
+        val current = cachedTts ?: return
+        cachedTts = null
+        runCatching {
+            current.stop()
+            current.shutdown()
+        }
+    }
+
+    private fun scheduleIdleShutdownLocked() {
+        idleShutdownJob?.cancel()
+        idleShutdownJob = ttsScope.launch {
+            delay(IDLE_SHUTDOWN_MS)
+            ttsMutex.withLock {
+                releaseCachedTtsLocked()
+            }
+        }
+    }
 
     suspend fun execute(
         action: FlowAction.SpeakText,
@@ -187,79 +233,99 @@ class TextToSpeechExecutor(private val context: Context) {
             return@withContext ActionExecutionResult.Warning("النص المطلوب نطقه فارغ.")
         }
 
-        var ttsInstance: TextToSpeech? = null
-        try {
-            val initStatus = withTimeoutOrNull(8_000L) {
-                suspendCancellableCoroutine<Int> { cont ->
-                    var tts: TextToSpeech? = null
-                    tts = TextToSpeech(context.applicationContext) { status ->
-                        ttsInstance = tts
-                        if (cont.isActive) cont.resume(status)
-                    }
-                    cont.invokeOnCancellation {
-                        runCatching { tts?.shutdown() }
+        ttsMutex.withLock {
+            idleShutdownJob?.cancel()
+            idleShutdownJob = null
+
+            var tts = cachedTts
+            if (tts == null) {
+                var localTts: TextToSpeech? = null
+                val initStatus = withTimeoutOrNull(8_000L) {
+                    suspendCancellableCoroutine<Int> { cont ->
+                        val created = TextToSpeech(context.applicationContext) { status ->
+                            if (cont.isActive) cont.resume(status)
+                        }
+                        localTts = created
+                        cont.invokeOnCancellation {
+                            runCatching { created.shutdown() }
+                        }
                     }
                 }
-            }
 
-            val tts = ttsInstance
-            if (initStatus != TextToSpeech.SUCCESS || tts == null) {
-                return@withContext ActionExecutionResult.Error("تعذر تهيئة محرك تحويل النص إلى كلام (TTS).")
-            }
-
-            val locale = Locale.forLanguageTag(action.languageTag.ifBlank { "ar" })
-            val langResult = tts.setLanguage(locale)
-            val missingVoice = langResult == TextToSpeech.LANG_MISSING_DATA ||
-                langResult == TextToSpeech.LANG_NOT_SUPPORTED
-
-            if (missingVoice) {
-                tts.setLanguage(Locale.getDefault())
-            }
-            tts.setSpeechRate(action.speechRate.coerceIn(0.5f, 2.0f))
-
-            val utteranceId = "masar_tts_${UUID.randomUUID()}"
-            val speakSuccess = withTimeoutOrNull(25_000L) {
-                suspendCancellableCoroutine<Boolean> { cont ->
-                    tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(id: String?) = Unit
-                        override fun onDone(id: String?) {
-                            if (id == utteranceId && cont.isActive) cont.resume(true)
-                        }
-
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(id: String?) {
-                            if (id == utteranceId && cont.isActive) cont.resume(false)
-                        }
-
-                        override fun onError(id: String?, errorCode: Int) {
-                            if (id == utteranceId && cont.isActive) cont.resume(false)
-                        }
-                    })
-
-                    val params = Bundle().apply {
-                        putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
+                val candidate = localTts
+                if (initStatus != TextToSpeech.SUCCESS || candidate == null) {
+                    if (candidate != null) {
+                        runCatching { candidate.shutdown() }
                     }
-                    val queueResult = tts.speak(textToSpeak, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
-                    if (queueResult != TextToSpeech.SUCCESS && cont.isActive) {
-                        cont.resume(false)
+                    return@withLock ActionExecutionResult.Error("تعذر تهيئة محرك تحويل النص إلى كلام (TTS).")
+                }
+                cachedTts = candidate
+                tts = candidate
+            }
+
+            try {
+                val locale = Locale.forLanguageTag(action.languageTag.ifBlank { "ar" })
+                val langResult = tts.setLanguage(locale)
+                val missingVoice = langResult == TextToSpeech.LANG_MISSING_DATA ||
+                    langResult == TextToSpeech.LANG_NOT_SUPPORTED
+
+                if (missingVoice) {
+                    tts.setLanguage(Locale.getDefault())
+                }
+                tts.setSpeechRate(action.speechRate.coerceIn(0.5f, 2.0f))
+
+                val utteranceId = "masar_tts_${UUID.randomUUID()}"
+                val speakSuccess = withTimeoutOrNull(25_000L) {
+                    suspendCancellableCoroutine<Boolean> { cont ->
+                        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(id: String?) = Unit
+                            override fun onDone(id: String?) {
+                                if (id == utteranceId && cont.isActive) cont.resume(true)
+                            }
+
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(id: String?) {
+                                if (id == utteranceId && cont.isActive) cont.resume(false)
+                            }
+
+                            override fun onError(id: String?, errorCode: Int) {
+                                if (id == utteranceId && cont.isActive) cont.resume(false)
+                            }
+                        })
+
+                        cont.invokeOnCancellation {
+                            runCatching { tts.stop() }
+                        }
+
+                        val params = Bundle().apply {
+                            putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
+                        }
+                        val queueResult = tts.speak(textToSpeak, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+                        if (queueResult != TextToSpeech.SUCCESS && cont.isActive) {
+                            cont.resume(false)
+                        }
                     }
                 }
-            }
 
-            when {
-                speakSuccess == true && missingVoice ->
-                    ActionExecutionResult.Warning("تم نطق النص باللغة الافتراضية لعدم توفر حزمة الصوت للغة (${action.languageTag}).")
-                speakSuccess == true ->
-                    ActionExecutionResult.Success("تم نطق النص: «${textToSpeak.take(40)}»")
-                speakSuccess == null ->
-                    ActionExecutionResult.Warning("انتهت مهلة انتظار اكتمال النطق.")
-                else ->
-                    ActionExecutionResult.Error("فشل نطق النص عبر محرك الصوت.")
-            }
-        } finally {
-            runCatching {
-                ttsInstance?.stop()
-                ttsInstance?.shutdown()
+                when {
+                    speakSuccess == true && missingVoice ->
+                        ActionExecutionResult.Warning("تم نطق النص باللغة الافتراضية لعدم توفر حزمة الصوت للغة (${action.languageTag}).")
+                    speakSuccess == true ->
+                        ActionExecutionResult.Success("تم نطق النص: «${textToSpeak.take(40)}»")
+                    speakSuccess == null -> {
+                        releaseCachedTtsLocked()
+                        ActionExecutionResult.Warning("انتهت مهلة انتظار اكتمال النطق.")
+                    }
+                    else -> {
+                        releaseCachedTtsLocked()
+                        ActionExecutionResult.Error("فشل نطق النص عبر محرك الصوت.")
+                    }
+                }
+            } finally {
+                runCatching { tts.setOnUtteranceProgressListener(null) }
+                if (cachedTts != null) {
+                    scheduleIdleShutdownLocked()
+                }
             }
         }
     }

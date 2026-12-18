@@ -9,7 +9,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
-import com.example.MasarApplication
 import com.example.domain.model.AutomationFlow
 import com.example.domain.model.Trigger
 import com.google.android.gms.location.Geofence
@@ -17,10 +16,6 @@ import com.google.android.gms.location.GeofencingClient
 import com.google.android.gms.location.GeofencingEvent
 import com.google.android.gms.location.GeofencingRequest
 import com.google.android.gms.location.LocationServices
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 
 /**
  * Trigger #4 Manager: registers and updates battery-friendly hardware geofences via Play Services GeofencingClient.
@@ -29,6 +24,11 @@ class GeofenceManager(private val context: Context) {
 
     companion object {
         private const val GEOFENCE_REQUEST_CODE = 7721
+
+        private val _missingPermission = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+        /** Non-null while geofence triggers exist but a required location permission is missing. */
+        val missingPermission: kotlinx.coroutines.flow.StateFlow<String?> = _missingPermission
         private const val ACTION_GEOFENCE_EVENT = "com.example.masar.ACTION_GEOFENCE_EVENT"
     }
 
@@ -53,11 +53,30 @@ class GeofenceManager(private val context: Context) {
         )
     }
 
-    fun hasLocationPermission(): Boolean {
+    fun hasFineLocationPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.ACCESS_FINE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    /** "Allow all the time" — required (Android 10+) for geofence transitions while the app is closed. */
+    fun hasBackgroundLocationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return hasFineLocationPermission()
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_BACKGROUND_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    /** Geofencing is only usable with BOTH the precise and the background location permissions. */
+    fun hasLocationPermission(): Boolean = hasFineLocationPermission() && hasBackgroundLocationPermission()
+
+    /** Arabic explanation of what is missing, or null when ready. */
+    fun missingPermissionMessage(): String? = when {
+        !hasFineLocationPermission() -> "السياج الجغرافي يحتاج صلاحية الموقع الدقيق"
+        !hasBackgroundLocationPermission() -> "السياج الجغرافي يحتاج السماح بالموقع «طوال الوقت» (الخلفية)"
+        else -> null
     }
 
     @SuppressLint("MissingPermission")
@@ -86,6 +105,18 @@ class GeofenceManager(private val context: Context) {
             }
         } else {
             emptyList()
+        }
+
+        if (geofences.isNotEmpty()) {
+            val missing = missingPermissionMessage()
+            if (missing != null) {
+                android.util.Log.w("GeofenceManager", missing)
+                _missingPermission.value = missing
+            } else {
+                _missingPermission.value = null
+            }
+        } else {
+            _missingPermission.value = null
         }
 
         // Always clear old geofences first to stay strictly synchronized
@@ -122,23 +153,15 @@ class GeofenceBroadcastReceiver : BroadcastReceiver() {
         val triggeredIds = event.triggeringGeofences?.map { it.requestId }.orEmpty()
         if (triggeredIds.isEmpty()) return
 
-        val app = context.applicationContext as? MasarApplication ?: return
-        val pendingResult = goAsync()
-
-        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
-            try {
-                for (requestId in triggeredIds) {
-                    val parts = requestId.split("::")
-                    if (parts.size == 2) {
-                        app.container.triggerDispatcher.dispatchGeofenceTransition(
-                            flowId = parts[0],
-                            triggerId = parts[1],
-                            entered = isEnter
-                        )
-                    }
-                }
-            } finally {
-                pendingResult.finish()
+        for (requestId in triggeredIds) {
+            val parts = requestId.split("::")
+            if (parts.size == 2) {
+                TriggerExecutionWorker.enqueueGeofenceTrigger(
+                    context = context.applicationContext,
+                    flowId = parts[0],
+                    triggerId = parts[1],
+                    entered = isEnter
+                )
             }
         }
     }

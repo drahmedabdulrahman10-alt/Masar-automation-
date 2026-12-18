@@ -14,7 +14,7 @@ object MasarJson {
         ignoreUnknownKeys = true
         prettyPrint = true
         coerceInputValues = true
-        classDiscriminator = "type"
+        classDiscriminator = "block_type"
     }
 }
 

@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -30,16 +31,21 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.engine.ShizukuStatus
 import com.example.domain.model.ExecutionStatus
 import com.example.domain.model.RequiredPermissionBadge
+import com.example.ui.permissions.PermissionHealthSnapshot
 import com.example.ui.theme.LocalMasarSemantics
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 enum class FlowStageKind {
@@ -103,31 +109,62 @@ fun FlowStageChip(
     }
 }
 
+fun RequiredPermissionBadge.isGrantedIn(health: PermissionHealthSnapshot): Boolean = when (this) {
+    RequiredPermissionBadge.ACCESSIBILITY -> health.accessibilityEnabled
+    RequiredPermissionBadge.NOTIFICATION_LISTENER -> health.notificationListenerEnabled
+    RequiredPermissionBadge.DND_ACCESS -> health.dndAccessGranted
+    RequiredPermissionBadge.LOCATION -> health.fineLocationGranted
+    RequiredPermissionBadge.BACKGROUND_LOCATION -> health.geofenceReady
+    RequiredPermissionBadge.EXACT_ALARM -> health.exactAlarmGranted
+    RequiredPermissionBadge.POST_NOTIFICATIONS -> health.postNotificationsGranted
+    RequiredPermissionBadge.SHIZUKU -> health.shizukuStatus == ShizukuStatus.READY
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PermissionBadgesRow(
     badges: Set<RequiredPermissionBadge>,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    health: PermissionHealthSnapshot? = null,
+    onMissingPermissionClick: (() -> Unit)? = null
 ) {
     if (badges.isEmpty()) return
+    val semantics = LocalMasarSemantics.current
     FlowRow(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         badges.forEach { badge ->
+            val isMissing = health != null && !badge.isGrantedIn(health)
             val isShizuku = badge == RequiredPermissionBadge.SHIZUKU
+            val bgColor = when {
+                isMissing -> semantics.warningContainer
+                isShizuku -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
+                else -> MaterialTheme.colorScheme.surfaceContainerHigh
+            }
+            val fgColor = when {
+                isMissing -> semantics.onWarningContainer
+                isShizuku -> MaterialTheme.colorScheme.onTertiaryContainer
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            val borderColor = if (isMissing) {
+                semantics.warningContainer
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+            val badgeModifier = if (isMissing && onMissingPermissionClick != null) {
+                Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onMissingPermissionClick)
+            } else {
+                Modifier
+            }
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = if (isShizuku) {
-                    MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                },
-                border = BorderStroke(
-                    width = 0.8.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant
-                )
+                color = bgColor,
+                border = BorderStroke(width = 0.8.dp, color = borderColor),
+                modifier = badgeModifier
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -135,23 +172,15 @@ fun PermissionBadgesRow(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Shield,
+                        imageVector = if (isMissing) Icons.Rounded.Warning else Icons.Rounded.Shield,
                         contentDescription = null,
-                        tint = if (isShizuku) {
-                            MaterialTheme.colorScheme.onTertiaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        tint = fgColor,
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
-                        text = badge.arabicLabel,
+                        text = if (isMissing) "${badge.arabicLabel} • غير مفعّل" else badge.arabicLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isShizuku) {
-                            MaterialTheme.colorScheme.onTertiaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
+                        color = fgColor
                     )
                 }
             }
@@ -247,12 +276,14 @@ fun MasarEmptyState(
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurface
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = subtitle,
             style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         if (action != null) {
@@ -262,9 +293,22 @@ fun MasarEmptyState(
     }
 }
 
+private val arabicTimestampFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("dd/MM • HH:mm", Locale.US)
+
 fun formatArabicTimestamp(epochMillis: Long): String {
-    val formatter = SimpleDateFormat("dd/MM • HH:mm", Locale.US)
-    return formatter.format(Date(epochMillis))
+    return Instant.ofEpochMilli(epochMillis)
+        .atZone(ZoneId.systemDefault())
+        .format(arabicTimestampFormatter)
+}
+
+fun formatArabicDuration(durationMillis: Long): String {
+    val safe = durationMillis.coerceAtLeast(0L)
+    return when {
+        safe < 1_000L -> "$safe مللي ثانية"
+        safe < 60_000L -> "${String.format(Locale.US, "%.1f", safe / 1000.0)} ثانية"
+        else -> "${safe / 60_000L} د و ${(safe % 60_000L) / 1000L} ث"
+    }
 }
 
 private data class Quadruple<A, B, C, D>(

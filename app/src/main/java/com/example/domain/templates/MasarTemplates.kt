@@ -106,6 +106,12 @@ object MasarTemplates {
                             appLabel = "التطبيقات البنكية",
                             titleKeyword = null,
                             textKeyword = "خصم"
+                        ),
+                        Trigger.NotificationReceived(
+                            packageNameFilter = null,
+                            appLabel = "التطبيقات البنكية",
+                            titleKeyword = null,
+                            textKeyword = "حوالة"
                         )
                     ),
                     conditions = emptyList(),

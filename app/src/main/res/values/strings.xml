@@ -13,6 +13,8 @@
     <!-- Notification Channels -->
     <string name="channel_engine_name">محرك مسار النشط</string>
     <string name="channel_engine_desc">إشعار خفيف يحافظ على عمل مستشعرات الأتمتة الفورية في الخلفية</string>
+    <string name="channel_launch_name">فتح التطبيقات والروابط</string>
+    <string name="channel_launch_desc">إشعار عاجل للضغط عليه عندما يمنع أندرويد فتح تطبيق أو رابط تلقائياً من الخلفية</string>
     <string name="channel_alerts_name">تنبيهات تنفيذ المهام</string>
     <string name="channel_alerts_desc">إشعارات نتائج تنفيذ المهام أو التنبيهات المخصصة</string>
 </resources>

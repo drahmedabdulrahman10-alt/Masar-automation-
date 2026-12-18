@@ -5,19 +5,27 @@ import com.example.data.local.toDomain
 import com.example.data.local.toEntity
 import com.example.domain.model.AutomationFlow
 import com.example.domain.model.ExecutionStatus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
 class FlowRepository(private val flowDao: FlowDao) {
 
     fun observeAllFlows(): Flow<List<AutomationFlow>> =
-        flowDao.observeAllFlows().map { list -> list.map { it.toDomain() } }
+        flowDao.observeAllFlows()
+            .map { list -> list.map { it.toDomain() } }
+            .flowOn(Dispatchers.Default)
 
     fun observeEnabledFlows(): Flow<List<AutomationFlow>> =
-        flowDao.observeEnabledFlows().map { list -> list.map { it.toDomain() } }
+        flowDao.observeEnabledFlows()
+            .map { list -> list.map { it.toDomain() } }
+            .flowOn(Dispatchers.Default)
 
     fun observeFavoriteFlows(): Flow<List<AutomationFlow>> =
-        flowDao.observeFavoriteFlows().map { list -> list.map { it.toDomain() } }
+        flowDao.observeFavoriteFlows()
+            .map { list -> list.map { it.toDomain() } }
+            .flowOn(Dispatchers.Default)
 
     suspend fun getAllFlowsOnce(): List<AutomationFlow> =
         flowDao.getAllFlowsOnce().map { it.toDomain() }

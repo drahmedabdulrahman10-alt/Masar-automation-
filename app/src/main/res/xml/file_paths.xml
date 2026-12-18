@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <files-path name="masar_files" path="." />
+    <files-path name="masar_internal_files" path="." />
+    <external-files-path name="masar_external_files" path="." />
+    <external-files-path name="masar_files" path="masar_files/" />
     <cache-path name="masar_cache" path="." />
+    <external-cache-path name="masar_external_cache" path="." />
 </paths>

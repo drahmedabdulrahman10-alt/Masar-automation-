@@ -14,10 +14,12 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -35,7 +37,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Lightweight, event-driven Foreground Service (zero polling).
- * Started ONLY when active enabled flows require real-time Battery/Charging or Wi-Fi listeners.
+ * Registers ONLY the specific Battery, Charging, or Wi-Fi listeners actually needed by active flows.
  * Fully compliant with Android 14/15/16+ foregroundServiceType="specialUse".
  */
 class MasarForegroundService : Service() {
@@ -45,14 +47,26 @@ class MasarForegroundService : Service() {
         const val ACTION_START = "com.example.masar.ACTION_START_ENGINE_SERVICE"
         const val ACTION_STOP = "com.example.masar.ACTION_STOP_ENGINE_SERVICE"
         const val EXTRA_ACTIVE_FLOW_COUNT = "extra_active_flow_count"
+        const val EXTRA_NEEDS_BATTERY_LEVEL = "extra_needs_battery_level"
+        const val EXTRA_NEEDS_CHARGING = "extra_needs_charging"
+        const val EXTRA_NEEDS_WIFI = "extra_needs_wifi"
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
-        fun start(context: Context, activeFlowCount: Int) {
+        fun start(
+            context: Context,
+            activeFlowCount: Int,
+            needsBatteryLevel: Boolean = true,
+            needsCharging: Boolean = true,
+            needsWifi: Boolean = true
+        ) {
             val intent = Intent(context, MasarForegroundService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_ACTIVE_FLOW_COUNT, activeFlowCount)
+                putExtra(EXTRA_NEEDS_BATTERY_LEVEL, needsBatteryLevel)
+                putExtra(EXTRA_NEEDS_CHARGING, needsCharging)
+                putExtra(EXTRA_NEEDS_WIFI, needsWifi)
             }
             runCatching {
                 ContextCompat.startForegroundService(context, intent)
@@ -60,19 +74,27 @@ class MasarForegroundService : Service() {
         }
 
         fun stop(context: Context) {
-            if (!_isRunning.value) return
             runCatching {
                 context.stopService(Intent(context, MasarForegroundService::class.java))
             }
         }
     }
 
+    private enum class BatteryListenMode {
+        NONE,
+        CHARGING_ONLY,
+        LEVEL_AND_CHARGING
+    }
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private var lastBatteryPercent: Int? = null
     private var lastChargingState: Boolean? = null
-    private var batteryReceiverRegistered = false
-    private var wifiCallbackRegistered = false
+    private var currentBatteryMode = BatteryListenMode.NONE
+    private var activeWifiCallback: ConnectivityManager.NetworkCallback? = null
+
+    private var lastKnownSsid: String? = null
+    private var isWifiConnected: Boolean? = null
 
     private val batteryAndPowerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent?) {
@@ -105,7 +127,8 @@ class MasarForegroundService : Service() {
                 }
 
                 Intent.ACTION_POWER_CONNECTED -> {
-                    val percent = lastBatteryPercent ?: 50
+                    val percent = readStickyBatteryPercent() ?: lastBatteryPercent ?: 50
+                    lastBatteryPercent = percent
                     if (lastChargingState != true) {
                         lastChargingState = true
                         dispatcher.dispatchChargingStateChange(isPlugged = true, currentPercent = percent)
@@ -113,7 +136,8 @@ class MasarForegroundService : Service() {
                 }
 
                 Intent.ACTION_POWER_DISCONNECTED -> {
-                    val percent = lastBatteryPercent ?: 50
+                    val percent = readStickyBatteryPercent() ?: lastBatteryPercent ?: 50
+                    lastBatteryPercent = percent
                     if (lastChargingState != false) {
                         lastChargingState = false
                         dispatcher.dispatchChargingStateChange(isPlugged = false, currentPercent = percent)
@@ -123,26 +147,53 @@ class MasarForegroundService : Service() {
         }
     }
 
-    private val wifiNetworkCallback = object : ConnectivityManager.NetworkCallback() {
-        private var lastKnownSsid: String? = null
-        private var isWifiConnected: Boolean? = null
+    @RequiresApi(Build.VERSION_CODES.S)
+    private inner class WifiCallbackApi31 :
+        ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+        override fun onAvailable(network: Network) = handleWifiAvailable()
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
+            handleWifiCapabilitiesChanged(networkCapabilities)
+        override fun onLost(network: Network) = handleWifiLost()
+    }
 
-        override fun onAvailable(network: Network) {
-            val ssid = readCurrentWifiSsid()
+    private inner class WifiCallbackLegacy : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = handleWifiAvailable()
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
+            handleWifiCapabilitiesChanged(networkCapabilities)
+        override fun onLost(network: Network) = handleWifiLost()
+    }
+
+    private fun handleWifiAvailable() {
+        val ssid = readCurrentWifiSsid()
+        if (ssid != null) lastKnownSsid = ssid
+        if (isWifiConnected != true) {
+            isWifiConnected = true
+            (applicationContext as? MasarApplication)?.container?.triggerDispatcher
+                ?.dispatchWifiStateChange(connected = true, ssid = lastKnownSsid)
+        }
+    }
+
+    private fun handleWifiCapabilitiesChanged(capabilities: NetworkCapabilities) {
+        val capabilitySsid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            cleanSsid((capabilities.transportInfo as? WifiInfo)?.ssid)
+        } else {
+            null
+        }
+        val ssid = capabilitySsid ?: readCurrentWifiSsid()
+        if (ssid != null && ssid != lastKnownSsid) {
             lastKnownSsid = ssid
-            if (isWifiConnected != true) {
-                isWifiConnected = true
+            if (isWifiConnected == true) {
                 (applicationContext as? MasarApplication)?.container?.triggerDispatcher
                     ?.dispatchWifiStateChange(connected = true, ssid = ssid)
             }
         }
+    }
 
-        override fun onLost(network: Network) {
-            if (isWifiConnected != false) {
-                isWifiConnected = false
-                (applicationContext as? MasarApplication)?.container?.triggerDispatcher
-                    ?.dispatchWifiStateChange(connected = false, ssid = lastKnownSsid)
-            }
+    private fun handleWifiLost() {
+        if (isWifiConnected != false) {
+            isWifiConnected = false
+            (applicationContext as? MasarApplication)?.container?.triggerDispatcher
+                ?.dispatchWifiStateChange(connected = false, ssid = lastKnownSsid)
         }
     }
 
@@ -151,8 +202,6 @@ class MasarForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         _isRunning.value = true
-        registerBatteryReceiver()
-        registerWifiCallback()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -167,6 +216,16 @@ class MasarForegroundService : Service() {
         }
 
         val activeCount = intent?.getIntExtra(EXTRA_ACTIVE_FLOW_COUNT, 1)?.coerceAtLeast(1) ?: 1
+        val needsBatteryLevel = intent?.getBooleanExtra(EXTRA_NEEDS_BATTERY_LEVEL, true) ?: true
+        val needsCharging = intent?.getBooleanExtra(EXTRA_NEEDS_CHARGING, true) ?: true
+        val needsWifi = intent?.getBooleanExtra(EXTRA_NEEDS_WIFI, true) ?: true
+
+        syncListeners(
+            needsBatteryLevel = needsBatteryLevel,
+            needsCharging = needsCharging,
+            needsWifi = needsWifi
+        )
+
         val notification = buildNotification(activeCount)
 
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -191,6 +250,30 @@ class MasarForegroundService : Service() {
         unregisterWifiCallback()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun syncListeners(
+        needsBatteryLevel: Boolean,
+        needsCharging: Boolean,
+        needsWifi: Boolean
+    ) {
+        val targetBatteryMode = when {
+            needsBatteryLevel -> BatteryListenMode.LEVEL_AND_CHARGING
+            needsCharging -> BatteryListenMode.CHARGING_ONLY
+            else -> BatteryListenMode.NONE
+        }
+        if (targetBatteryMode != currentBatteryMode) {
+            unregisterBatteryReceiver()
+            if (targetBatteryMode != BatteryListenMode.NONE) {
+                registerBatteryReceiver(targetBatteryMode)
+            }
+        }
+
+        if (needsWifi && activeWifiCallback == null) {
+            registerWifiCallback()
+        } else if (!needsWifi && activeWifiCallback != null) {
+            unregisterWifiCallback()
+        }
     }
 
     private fun buildNotification(activeFlowCount: Int): Notification {
@@ -226,10 +309,12 @@ class MasarForegroundService : Service() {
             .build()
     }
 
-    private fun registerBatteryReceiver() {
-        if (batteryReceiverRegistered) return
+    private fun registerBatteryReceiver(mode: BatteryListenMode) {
+        if (mode == BatteryListenMode.NONE) return
         val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_BATTERY_CHANGED)
+            if (mode == BatteryListenMode.LEVEL_AND_CHARGING) {
+                addAction(Intent.ACTION_BATTERY_CHANGED)
+            }
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
         }
@@ -239,32 +324,51 @@ class MasarForegroundService : Service() {
             filter,
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
-        batteryReceiverRegistered = true
+        currentBatteryMode = mode
     }
 
     private fun unregisterBatteryReceiver() {
-        if (!batteryReceiverRegistered) return
+        if (currentBatteryMode == BatteryListenMode.NONE) return
         runCatching { unregisterReceiver(batteryAndPowerReceiver) }
-        batteryReceiverRegistered = false
+        currentBatteryMode = BatteryListenMode.NONE
+        lastBatteryPercent = null
+        lastChargingState = null
     }
 
     private fun registerWifiCallback() {
-        if (wifiCallbackRegistered) return
+        if (activeWifiCallback != null) return
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .build()
+        val callback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            WifiCallbackApi31()
+        } else {
+            WifiCallbackLegacy()
+        }
         runCatching {
-            cm.registerNetworkCallback(request, wifiNetworkCallback)
-            wifiCallbackRegistered = true
+            cm.registerNetworkCallback(request, callback)
+            activeWifiCallback = callback
         }
     }
 
     private fun unregisterWifiCallback() {
-        if (!wifiCallbackRegistered) return
-        val cm = getSystemService(ConnectivityManager::class.java) ?: return
-        runCatching { cm.unregisterNetworkCallback(wifiNetworkCallback) }
-        wifiCallbackRegistered = false
+        val callback = activeWifiCallback ?: return
+        val cm = getSystemService(ConnectivityManager::class.java)
+        runCatching { cm?.unregisterNetworkCallback(callback) }
+        activeWifiCallback = null
+        isWifiConnected = null
+        lastKnownSsid = null
+    }
+
+    private fun readStickyBatteryPercent(): Int? {
+        val sticky = runCatching {
+            registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull() ?: return null
+        val level = sticky.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = sticky.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+        if (level < 0 || scale <= 0) return null
+        return ((level * 100f) / scale).toInt().coerceIn(0, 100)
     }
 
     @Suppress("DEPRECATION")
@@ -275,8 +379,11 @@ class MasarForegroundService : Service() {
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasFine) return null
         val wifiManager = applicationContext.getSystemService(WifiManager::class.java)
-        val raw = runCatching { wifiManager?.connectionInfo?.ssid }.getOrNull().orEmpty()
-        val cleaned = raw.removePrefix("\"").removeSuffix("\"")
+        return cleanSsid(runCatching { wifiManager?.connectionInfo?.ssid }.getOrNull())
+    }
+
+    private fun cleanSsid(raw: String?): String? {
+        val cleaned = raw.orEmpty().removePrefix("\"").removeSuffix("\"")
         return cleaned.takeIf { it.isNotBlank() && !it.equals("<unknown ssid>", ignoreCase = true) }
     }
 }

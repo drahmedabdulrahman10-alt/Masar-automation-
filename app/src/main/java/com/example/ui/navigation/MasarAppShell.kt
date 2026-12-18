@@ -29,7 +29,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -76,6 +78,8 @@ fun MasarAppShell(viewModel: MasarViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
+    var logsFilterFlowId by remember { mutableStateOf<String?>(null) }
+    var logsFilterFlowName by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarMessages.collect { message ->
@@ -115,7 +119,13 @@ fun MasarAppShell(viewModel: MasarViewModel) {
                             val selected = currentDestination?.hasRoute(tab.route::class) == true
                             NavigationBarItem(
                                 selected = selected,
-                                onClick = { navigateToTab(tab.route) },
+                                onClick = {
+                                    if (tab.route == LogsRoute) {
+                                        logsFilterFlowId = null
+                                        logsFilterFlowName = null
+                                    }
+                                    navigateToTab(tab.route)
+                                },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -151,7 +161,13 @@ fun MasarAppShell(viewModel: MasarViewModel) {
                             val selected = currentDestination?.hasRoute(tab.route::class) == true
                             NavigationRailItem(
                                 selected = selected,
-                                onClick = { navigateToTab(tab.route) },
+                                onClick = {
+                                    if (tab.route == LogsRoute) {
+                                        logsFilterFlowId = null
+                                        logsFilterFlowName = null
+                                    }
+                                    navigateToTab(tab.route)
+                                },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -178,6 +194,13 @@ fun MasarAppShell(viewModel: MasarViewModel) {
                             onToggleFavorite = viewModel::toggleFlowFavorite,
                             onTestRunFlow = viewModel::testRunFlow,
                             onEditFlow = { id -> navController.navigate(FlowBuilderRoute(flowId = id)) },
+                            onDuplicateFlow = viewModel::duplicateFlow,
+                            onShareFlow = viewModel::shareFlow,
+                            onViewFlowLogs = { flow ->
+                                logsFilterFlowId = flow.id
+                                logsFilterFlowName = flow.name
+                                navigateToTab(LogsRoute)
+                            },
                             onDeleteFlow = viewModel::deleteFlow,
                             onOpenTemplates = { navigateToTab(TemplatesRoute) },
                             onOpenSettings = { navigateToTab(SettingsRoute) }
@@ -196,7 +219,13 @@ fun MasarAppShell(viewModel: MasarViewModel) {
                     composable<LogsRoute> {
                         LogsScreen(
                             logs = state.logs,
-                            onClearLogs = viewModel::clearAllLogs
+                            onClearLogs = viewModel::clearAllLogs,
+                            filterFlowId = logsFilterFlowId,
+                            filterFlowName = logsFilterFlowName,
+                            onClearFlowFilter = {
+                                logsFilterFlowId = null
+                                logsFilterFlowName = null
+                            }
                         )
                     }
 
@@ -212,7 +241,8 @@ fun MasarAppShell(viewModel: MasarViewModel) {
                             onSaveVariable = viewModel::saveVariable,
                             onDeleteVariable = viewModel::deleteVariable,
                             onExportBackup = viewModel::exportBackup,
-                            onImportBackup = viewModel::importBackup
+                            onImportBackup = viewModel::importBackup,
+                            onImportFromClipboard = viewModel::importBackupFromClipboard
                         )
                     }
 
@@ -224,7 +254,9 @@ fun MasarAppShell(viewModel: MasarViewModel) {
                         FlowBuilderScreen(
                             existingFlow = existing,
                             onBack = { navController.popBackStack() },
-                            onSave = viewModel::saveFlow
+                            onSave = viewModel::saveFlow,
+                            runningFlowIds = state.runningFlowIds,
+                            onTestRunDraft = viewModel::testRunFlow
                         )
                     }
                 }

@@ -20,7 +20,9 @@ enum class RequiredPermissionBadge(val arabicLabel: String) {
     @SerialName("notification_listener") NOTIFICATION_LISTENER("يحتاج قراءة الإشعارات"),
     @SerialName("dnd_access") DND_ACCESS("يحتاج عدم الإزعاج"),
     @SerialName("location") LOCATION("يحتاج الموقع الجغرافي"),
+    @SerialName("background_location") BACKGROUND_LOCATION("يحتاج الموقع «طوال الوقت»"),
     @SerialName("exact_alarm") EXACT_ALARM("يحتاج المنبه الدقيق"),
+    @SerialName("post_notifications") POST_NOTIFICATIONS("يحتاج إشعارات التطبيق"),
     @SerialName("shizuku") SHIZUKU("يحتاج Shizuku")
 }
 
@@ -40,6 +42,14 @@ enum class VariableType(val arabicLabel: String) {
 }
 
 @Serializable
+enum class VariableOperation(val arabicLabel: String) {
+    @SerialName("set") SET("تعيين قيمة (=)"),
+    @SerialName("increment") INCREMENT("زيادة رقمية (+)"),
+    @SerialName("decrement") DECREMENT("إنقاص رقمي (-)"),
+    @SerialName("append") APPEND("إلحاق نص (+=)")
+}
+
+@Serializable
 enum class ComparisonOperator(val arabicLabel: String, val symbol: String) {
     @SerialName("eq") EQUALS("يساوي", "="),
     @SerialName("neq") NOT_EQUALS("لا يساوي", "≠"),
@@ -47,7 +57,8 @@ enum class ComparisonOperator(val arabicLabel: String, val symbol: String) {
     @SerialName("lt") LESS_THAN("أقل من", "<"),
     @SerialName("gte") GREATER_OR_EQUAL("أكبر أو يساوي", "≥"),
     @SerialName("lte") LESS_OR_EQUAL("أقل أو يساوي", "≤"),
-    @SerialName("contains") CONTAINS("يحتوي على", "∋")
+    @SerialName("contains") CONTAINS("يحتوي على", "∋"),
+    @SerialName("regex") MATCHES_REGEX("يطابق نمط Regex", "~=")
 }
 
 @Serializable

@@ -1,6 +1,9 @@
 package com.example.ui
 
+import android.content.ClipboardManager
+import android.content.ComponentName
 import android.net.Uri
+import android.service.quicksettings.TileService
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -8,6 +11,7 @@ import com.example.data.MasarContainer
 import com.example.data.backup.BackupOperationResult
 import com.example.data.backup.RestoreMode
 import com.example.data.repository.MasarUserPreferences
+import com.example.domain.engine.ShizukuPermissionRequestResult
 import com.example.domain.engine.ShizukuStatus
 import com.example.domain.model.AutomationFlow
 import com.example.domain.model.ExecutionLog
@@ -15,10 +19,12 @@ import com.example.domain.model.MasarVariable
 import com.example.domain.model.ThemeMode
 import com.example.domain.model.VariableType
 import com.example.domain.templates.MasarTemplate
+import com.example.tile.MasarTileService
 import com.example.triggers.MasarForegroundService
 import com.example.ui.permissions.PermissionHealthSnapshot
 import com.example.ui.permissions.PermissionsHealthChecker
 import com.example.widget.MasarGlanceWidget
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -29,6 +35,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
 
 data class MasarUiState(
     val flows: List<AutomationFlow> = emptyList(),
@@ -57,7 +65,7 @@ class MasarViewModel(
 
     val uiState: StateFlow<MasarUiState> = combine(
         container.flowRepository.observeAllFlows(),
-        container.executionLogRepository.observeRecentLogs(250),
+        container.executionLogRepository.observeRecentLogs(150),
         container.variableRepository.observeAllVariables(),
         container.preferencesRepository.preferencesFlow,
         container.shizukuManager.status,
@@ -89,13 +97,20 @@ class MasarViewModel(
 
     fun refreshPermissionsHealth() {
         val shizuku = container.shizukuManager.refreshStatus()
-        _permissionsHealth.value = PermissionsHealthChecker.inspect(container.appContext, shizuku)
+        val previous = _permissionsHealth.value
+        val snapshot = PermissionsHealthChecker.inspect(container.appContext, shizuku)
+        _permissionsHealth.value = snapshot
+        // Location permissions may have just been granted/revoked: (re)register or drop geofences accordingly.
+        if (previous.geofenceReady != snapshot.geofenceReady) {
+            viewModelScope.launch { runCatching { container.triggerCoordinator.syncNow() } }
+        }
     }
 
     fun toggleFlowEnabled(flowId: String, enabled: Boolean) {
         viewModelScope.launch {
             container.flowRepository.setFlowEnabled(flowId, enabled)
             MasarGlanceWidget.refreshAll(container.appContext)
+            refreshQuickTile()
         }
     }
 
@@ -103,6 +118,7 @@ class MasarViewModel(
         viewModelScope.launch {
             container.flowRepository.setFlowFavorite(flowId, favorite)
             MasarGlanceWidget.refreshAll(container.appContext)
+            refreshQuickTile()
         }
     }
 
@@ -110,7 +126,40 @@ class MasarViewModel(
         viewModelScope.launch {
             container.flowRepository.saveFlow(flow)
             MasarGlanceWidget.refreshAll(container.appContext)
+            refreshQuickTile()
             emitMessage("تم حفظ المهمة «${flow.name}»")
+        }
+    }
+
+    fun duplicateFlow(flow: AutomationFlow) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val copy = flow.copy(
+                id = UUID.randomUUID().toString(),
+                name = "${flow.name} (نسخة)",
+                runCount = 0,
+                lastRunAt = null,
+                lastRunStatus = null,
+                createdAt = now,
+                updatedAt = now
+            )
+            container.flowRepository.saveFlow(copy)
+            MasarGlanceWidget.refreshAll(container.appContext)
+            refreshQuickTile()
+            emitMessage("تم نسخ المهمة إلى «${copy.name}»")
+        }
+    }
+
+    fun shareFlow(flow: AutomationFlow) {
+        viewModelScope.launch {
+            val chooser = withContext(Dispatchers.IO) {
+                container.backupManager.createShareFlowIntent(flow)
+            }
+            runCatching {
+                container.appContext.startActivity(chooser)
+            }.onFailure { err ->
+                emitMessage("تعذر فتح نافذة المشاركة: ${err.localizedMessage ?: "خطأ"}")
+            }
         }
     }
 
@@ -118,20 +167,25 @@ class MasarViewModel(
         viewModelScope.launch {
             container.flowRepository.deleteFlow(flow.id)
             MasarGlanceWidget.refreshAll(container.appContext)
+            refreshQuickTile()
             emitMessage("تم حذف المهمة «${flow.name}»")
         }
     }
 
-    fun testRunFlow(flow: AutomationFlow) {
+    fun testRunFlow(flow: AutomationFlow, bypassConditions: Boolean = false) {
         if (flow.id in _runningFlowIds.value) return
         viewModelScope.launch {
             _runningFlowIds.value = _runningFlowIds.value + flow.id
             try {
                 val log = container.flowExecutor.executeFlow(
                     flow = flow,
-                    triggerSummary = "تشغيل تجريبي من الواجهة",
+                    triggerSummary = if (bypassConditions) {
+                        "تشغيل تجريبي (مع تخطي الشروط)"
+                    } else {
+                        "تشغيل تجريبي من الواجهة"
+                    },
                     triggerVariables = mapOf("trigger_type" to "manual_test"),
-                    bypassConditions = false
+                    bypassConditions = bypassConditions
                 )
                 emitMessage("${flow.name}: ${log.status.arabicLabel} — ${log.summaryMessage}")
             } finally {
@@ -179,13 +233,25 @@ class MasarViewModel(
     fun setQuickTileFlowId(flowId: String?) {
         viewModelScope.launch {
             container.preferencesRepository.setQuickTileFlowId(flowId)
+            refreshQuickTile()
             emitMessage("تم تحديث مهمة بلاطة الإعدادات السريعة")
+        }
+    }
+
+    /** Asks the system to rebind our Quick Settings tile so its label/state follow the new flow immediately. */
+    private fun refreshQuickTile() {
+        runCatching {
+            val ctx = container.appContext
+            TileService.requestListeningState(ctx, ComponentName(ctx, MasarTileService::class.java))
         }
     }
 
     fun saveVariable(name: String, value: String, type: VariableType) {
         viewModelScope.launch {
-            val clean = name.trim().replace(" ", "_")
+            // Letters (incl. Arabic), digits and underscore only — matches VariableInterpolator's placeholder syntax.
+            val clean = name.trim()
+                .replace(Regex("\\s+"), "_")
+                .replace(Regex("[^\\p{L}\\p{N}_]"), "")
             if (clean.isEmpty()) {
                 emitMessage("يرجى إدخال اسم صالح للمتغير")
                 return@launch
@@ -203,9 +269,15 @@ class MasarViewModel(
     }
 
     fun requestShizukuPermission() {
-        val triggered = container.shizukuManager.requestPermission()
-        if (!triggered) {
-            emitMessage("تأكد من تثبيت وتشغيل خدمة Shizuku أولاً.")
+        when (container.shizukuManager.requestPermission()) {
+            ShizukuPermissionRequestResult.ALREADY_GRANTED -> emitMessage("صلاحية Shizuku ممنوحة بالفعل ✓")
+            ShizukuPermissionRequestResult.REQUESTED -> Unit // the system dialog is shown; status refreshes via the listener
+            ShizukuPermissionRequestResult.PERMANENTLY_DENIED -> {
+                emitMessage("تم رفض الإذن نهائياً. افتح Shizuku ← «التطبيقات المصرّح لها» ← فعّل «مسار».")
+                PermissionsHealthChecker.openShizukuApp(container.appContext)
+            }
+            ShizukuPermissionRequestResult.UNAVAILABLE ->
+                emitMessage("تأكد من تثبيت وتشغيل خدمة Shizuku أولاً.")
         }
         refreshPermissionsHealth()
     }
@@ -245,7 +317,35 @@ class MasarViewModel(
             when (val res = container.backupManager.importFromUri(uri, mode)) {
                 is BackupOperationResult.ImportSuccess -> {
                     MasarGlanceWidget.refreshAll(container.appContext)
+                    refreshQuickTile()
                     emitMessage("تم استيراد ${res.flowsCount} مهمة و ${res.variablesCount} متغير بنجاح.")
+                }
+                is BackupOperationResult.Error ->
+                    emitMessage(res.arabicMessage)
+                is BackupOperationResult.ExportSuccess -> Unit
+            }
+        }
+    }
+
+    fun importBackupFromClipboard() {
+        viewModelScope.launch {
+            val clipboard = container.appContext.getSystemService(ClipboardManager::class.java)
+            val clipText = clipboard?.primaryClip
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)
+                ?.coerceToText(container.appContext)
+                ?.toString()
+                .orEmpty()
+                .trim()
+            if (clipText.isEmpty()) {
+                emitMessage("الحافظة فارغة — انسخ نص JSON لمهمة أو نسخة احتياطية أولاً.")
+                return@launch
+            }
+            when (val res = container.backupManager.importFromJsonString(clipText, RestoreMode.MERGE)) {
+                is BackupOperationResult.ImportSuccess -> {
+                    MasarGlanceWidget.refreshAll(container.appContext)
+                    refreshQuickTile()
+                    emitMessage("تم استيراد ${res.flowsCount} مهمة و ${res.variablesCount} متغير من الحافظة بنجاح.")
                 }
                 is BackupOperationResult.Error ->
                     emitMessage(res.arabicMessage)

@@ -144,11 +144,9 @@ class AlarmTriggerReceiver : BroadcastReceiver() {
         val app = context.applicationContext as? MasarApplication ?: return
         val pendingResult = goAsync()
 
-        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                app.container.triggerDispatcher.dispatchTimeTrigger(flowId, triggerId)
-
-                // Re-schedule next recurring occurrence if flow & trigger still exist and enabled
+                // Re-schedule next recurring occurrence FIRST so long-running flows never kill recurring alarms
                 val flow = app.container.flowRepository.getFlowById(flowId)
                 val prefs = app.container.preferencesRepository.getPreferencesOnce()
                 if (flow != null && flow.isEnabled && prefs.engineEnabled) {
@@ -157,6 +155,7 @@ class AlarmTriggerReceiver : BroadcastReceiver() {
                         .firstOrNull { it.id == triggerId }
                     if (trigger != null) {
                         app.container.alarmScheduler.scheduleSingleAlarm(flowId, trigger)
+                        TriggerExecutionWorker.enqueueTimeTrigger(app, flowId, triggerId)
                     }
                 }
             } finally {

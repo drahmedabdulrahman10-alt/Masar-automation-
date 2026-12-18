@@ -98,7 +98,7 @@ fun Trigger.requiredBadges(): Set<RequiredPermissionBadge> = when (this) {
     } else {
         emptySet()
     }
-    is Trigger.Geofence -> setOf(RequiredPermissionBadge.LOCATION)
+    is Trigger.Geofence -> setOf(RequiredPermissionBadge.BACKGROUND_LOCATION)
     is Trigger.AppEvent -> setOf(RequiredPermissionBadge.ACCESSIBILITY)
     is Trigger.NotificationReceived -> setOf(RequiredPermissionBadge.NOTIFICATION_LISTENER)
     is Trigger.VolumeButton -> setOf(RequiredPermissionBadge.ACCESSIBILITY)

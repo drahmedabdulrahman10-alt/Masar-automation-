@@ -97,7 +97,8 @@ sealed interface FlowAction {
         val method: HttpMethod = HttpMethod.POST,
         val headers: Map<String, String> = emptyMap(),
         val jsonBody: String? = null,
-        val responseVariableName: String? = null
+        val responseVariableName: String? = null,
+        val responseJsonPath: String? = null
     ) : FlowAction
 
     /** 10. Write / Append to Local File (app-scoped or SAF) */
@@ -121,6 +122,16 @@ sealed interface FlowAction {
         val customShellCommand: String? = null
     ) : FlowAction
 
+    /** 12. Custom Local Notification */
+    @Serializable
+    @SerialName("send_notification")
+    data class SendNotification(
+        override val id: String = UUID.randomUUID().toString(),
+        val title: String = "تنبيه من مسار",
+        val message: String = "{flow_name}",
+        val highPriority: Boolean = false
+    ) : FlowAction
+
     /** B.5 Non-blocking Coroutine Wait / Delay */
     @Serializable
     @SerialName("wait_delay")
@@ -137,7 +148,8 @@ sealed interface FlowAction {
         val name: String = "my_var",
         val valueTemplate: String = "",
         val type: VariableType = VariableType.STRING,
-        val persistent: Boolean = true
+        val persistent: Boolean = true,
+        val operation: VariableOperation = VariableOperation.SET
     ) : FlowAction
 
     /** B.6 Conditional If / Else Branch */
@@ -165,6 +177,7 @@ fun FlowAction.requiredBadges(): Set<RequiredPermissionBadge> = when (this) {
     is FlowAction.UiInteraction -> setOf(RequiredPermissionBadge.ACCESSIBILITY)
     is FlowAction.TakeScreenshot -> setOf(RequiredPermissionBadge.ACCESSIBILITY)
     is FlowAction.ShizukuSystemToggle -> setOf(RequiredPermissionBadge.SHIZUKU)
+    is FlowAction.SendNotification -> setOf(RequiredPermissionBadge.POST_NOTIFICATIONS)
     is FlowAction.IfElseBlock -> buildSet {
         addAll(condition.requiredBadges())
         thenActions.forEach { addAll(it.requiredBadges()) }
@@ -218,11 +231,15 @@ fun FlowAction.arabicSummary(): String = when (this) {
         "نسخ إلى الحافظة: «${text.take(28)}»"
     }
 
-    is FlowAction.HttpRequest -> "طلب ${method.value} إلى ${url.take(32)}"
+    is FlowAction.HttpRequest -> {
+        val pathNote = responseJsonPath?.takeIf { it.isNotBlank() }?.let { " [$it]" }.orEmpty()
+        "طلب ${method.value} إلى ${url.take(32)}$pathNote"
+    }
 
     is FlowAction.WriteLocalFile -> {
         val op = if (append) "إضافة إلى ملف" else "كتابة ملف"
-        "$op «$fileName»"
+        val target = if (!safFileUri.isNullOrBlank()) "«$fileName» (SAF)" else "«$fileName»"
+        "$op $target"
     }
 
     is FlowAction.ShizukuSystemToggle -> if (command == ShizukuToggleCommand.CUSTOM_SHELL) {
@@ -230,6 +247,8 @@ fun FlowAction.arabicSummary(): String = when (this) {
     } else {
         "Shizuku: ${command.arabicLabel}"
     }
+
+    is FlowAction.SendNotification -> "إشعار: «${title.take(24)}» — ${message.take(28)}"
 
     is FlowAction.WaitDelay -> {
         val secs = delayMillis / 1000.0
@@ -242,10 +261,19 @@ fun FlowAction.arabicSummary(): String = when (this) {
 
     is FlowAction.SetVariable -> {
         val scope = if (persistent) "متغير دائم" else "متغير محلي"
-        "تعيين $scope {$name} = «$valueTemplate»"
+        when (operation) {
+            VariableOperation.SET -> "تعيين $scope {$name} = «$valueTemplate»"
+            VariableOperation.INCREMENT -> "زيادة $scope {$name} بمقدار «${valueTemplate.ifBlank { "1" }}»"
+            VariableOperation.DECREMENT -> "إنقاص $scope {$name} بمقدار «${valueTemplate.ifBlank { "1" }}»"
+            VariableOperation.APPEND -> "إلحاق «${valueTemplate.take(24)}» إلى $scope {$name}"
+        }
     }
 
-    is FlowAction.IfElseBlock -> "إذا تحقق (${condition.arabicSummary()}) ← ${thenActions.size} إجراء"
+    is FlowAction.IfElseBlock -> if (elseActions.isEmpty()) {
+        "إذا تحقق (${condition.arabicSummary()}) ← ${thenActions.size} إجراء"
+    } else {
+        "إذا تحقق (${condition.arabicSummary()}) ← ${thenActions.size} إجراء / وإلا ${elseActions.size}"
+    }
 
     is FlowAction.LoopBlock -> "تكرار $repeatCount مرات (${actions.size} إجراء)"
 }

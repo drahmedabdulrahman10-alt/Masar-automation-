@@ -27,8 +27,14 @@ data class PermissionHealthSnapshot(
     val backgroundLocationGranted: Boolean = false,
     val exactAlarmGranted: Boolean = true,
     val postNotificationsGranted: Boolean = true,
-    val shizukuStatus: ShizukuStatus = ShizukuStatus.STOPPED
+    val shizukuStatus: ShizukuStatus = ShizukuStatus.STOPPED,
+    /** SYSTEM_ALERT_WINDOW ("display over other apps"): lets Masar open apps from the background directly. */
+    val overlayGranted: Boolean = false
 ) {
+    /** Geofencing needs BOTH precise location and "allow all the time" — never report ready with only one. */
+    val geofenceReady: Boolean
+        get() = fineLocationGranted && backgroundLocationGranted
+
     val readyCoreCount: Int
         get() = listOf(
             accessibilityEnabled,
@@ -36,12 +42,13 @@ data class PermissionHealthSnapshot(
             dndAccessGranted,
             batteryOptimizationIgnored,
             fineLocationGranted,
+            backgroundLocationGranted,
             exactAlarmGranted,
             postNotificationsGranted,
             shizukuStatus == ShizukuStatus.READY
         ).count { it }
 
-    val totalCount: Int = 8
+    val totalCount: Int = 9
 }
 
 /**
@@ -76,7 +83,7 @@ object PermissionsHealthChecker {
                 Manifest.permission.ACCESS_BACKGROUND_LOCATION
             ) == PackageManager.PERMISSION_GRANTED
         } else {
-            fineLoc
+            fineLoc // before Android 10 there is no separate background permission
         }
 
         val exactAlarm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -103,8 +110,16 @@ object PermissionsHealthChecker {
             backgroundLocationGranted = bgLoc,
             exactAlarmGranted = exactAlarm,
             postNotificationsGranted = postNotif,
-            shizukuStatus = shizukuStatus
+            shizukuStatus = shizukuStatus,
+            overlayGranted = Settings.canDrawOverlays(context)
         )
+    }
+
+    fun openOverlaySettings(context: Context) {
+        val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+            data = Uri.parse("package:${context.packageName}")
+        }
+        if (!launchSafe(context, intent)) openAppDetailsSettings(context)
     }
 
     private fun isAccessibilityServiceEnabledInSettings(context: Context): Boolean {

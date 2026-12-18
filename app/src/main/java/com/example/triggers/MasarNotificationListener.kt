@@ -30,13 +30,17 @@ class MasarNotificationListener : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        if (sbn == null) return
+        if (sbn == null || sbn.isOngoing) return
 
-        // Avoid recursive loops from Masar's own notifications or persistent ongoing foreground notifications
+        // Avoid recursive loops from Masar's own notifications, ongoing foreground notifications, or group summaries
         val pkg = sbn.packageName ?: return
         if (pkg == applicationContext.packageName) return
         val notification = sbn.notification ?: return
         if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+
+        val app = applicationContext as? MasarApplication ?: return
+        if (!app.container.triggerDispatcher.canDispatchNotifications()) return
 
         val extras = notification.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
@@ -46,7 +50,6 @@ class MasarNotificationListener : NotificationListenerService() {
 
         if (title.isEmpty() && body.isEmpty()) return
 
-        val app = applicationContext as? MasarApplication ?: return
         app.container.triggerDispatcher.dispatchNotificationReceived(
             packageName = pkg,
             title = title,

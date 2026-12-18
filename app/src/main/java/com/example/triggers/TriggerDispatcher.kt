@@ -11,13 +11,81 @@ import com.example.domain.model.VolumeKeyPressType
 import com.example.domain.model.arabicSummary
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
+internal data class DispatcherSnapshot(
+    val loaded: Boolean = false,
+    val engineEnabled: Boolean = true,
+    val enabledFlows: List<AutomationFlow> = emptyList(),
+    val hasBatteryLevelTriggers: Boolean = false,
+    val hasChargingTriggers: Boolean = false,
+    val hasWifiTriggers: Boolean = false,
+    val hasAppEventTriggers: Boolean = false,
+    val hasNotificationTriggers: Boolean = false,
+    val hasVolumeTriggers: Boolean = false
+) {
+    companion object {
+        fun from(engineEnabled: Boolean, enabledFlows: List<AutomationFlow>): DispatcherSnapshot {
+            if (!engineEnabled) {
+                return DispatcherSnapshot(
+                    loaded = true,
+                    engineEnabled = false,
+                    enabledFlows = emptyList()
+                )
+            }
+            var hasBatteryLevel = false
+            var hasCharging = false
+            var hasWifi = false
+            var hasAppEvent = false
+            var hasNotification = false
+            var hasVolume = false
+
+            for (flow in enabledFlows) {
+                for (trigger in flow.triggers) {
+                    when (trigger) {
+                        is Trigger.BatteryState -> when (trigger.mode) {
+                            BatteryTriggerMode.LEVEL_BELOW,
+                            BatteryTriggerMode.LEVEL_ABOVE -> hasBatteryLevel = true
+                            BatteryTriggerMode.CHARGING_PLUGGED,
+                            BatteryTriggerMode.CHARGING_UNPLUGGED -> hasCharging = true
+                        }
+                        is Trigger.WifiState -> hasWifi = true
+                        is Trigger.AppEvent -> hasAppEvent = true
+                        is Trigger.NotificationReceived -> hasNotification = true
+                        is Trigger.VolumeButton -> hasVolume = true
+                        is Trigger.TimeSchedule,
+                        is Trigger.Geofence,
+                        is Trigger.Manual -> Unit
+                    }
+                }
+            }
+            return DispatcherSnapshot(
+                loaded = true,
+                engineEnabled = true,
+                enabledFlows = enabledFlows,
+                hasBatteryLevelTriggers = hasBatteryLevel,
+                hasChargingTriggers = hasCharging,
+                hasWifiTriggers = hasWifi,
+                hasAppEventTriggers = hasAppEvent,
+                hasNotificationTriggers = hasNotification,
+                hasVolumeTriggers = hasVolume
+            )
+        }
+    }
+}
+
 /**
  * Central event router matching incoming OS trigger signals against enabled flows,
- * enforcing anti-loop cooldown debouncing, and launching FlowExecutor asynchronously.
+ * caching active flows in memory for O(1) short-circuiting on high-frequency OS broadcasts,
+ * enforcing bounded anti-loop cooldown debouncing, and launching FlowExecutor asynchronously.
  */
 class TriggerDispatcher(
     private val flowRepository: FlowRepository,
@@ -26,26 +94,132 @@ class TriggerDispatcher(
 ) {
     companion object {
         private const val DEFAULT_COOLDOWN_MS = 2_000L
+        private const val MAX_COOLDOWN_ENTRIES = 256
+        private const val COOLDOWN_MAX_AGE_MS = 300_000L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lastTriggerTimestamps = ConcurrentHashMap<String, Long>()
 
-    private fun shouldDispatch(flowId: String, triggerId: String, cooldownMs: Long = DEFAULT_COOLDOWN_MS): Boolean {
+    @Volatile
+    private var snapshot = DispatcherSnapshot()
+
+    private val _hasVolumeTriggers = MutableStateFlow(false)
+    val hasVolumeTriggers: StateFlow<Boolean> = _hasVolumeTriggers.asStateFlow()
+
+    private var observerJob: Job? = null
+
+    fun startObserving() {
+        if (observerJob?.isActive == true) return
+        observerJob = scope.launch {
+            combine(
+                flowRepository.observeEnabledFlows(),
+                preferencesRepository.preferencesFlow
+            ) { flows, prefs ->
+                DispatcherSnapshot.from(prefs.engineEnabled, flows)
+            }
+                .distinctUntilChanged()
+                .collect { next ->
+                    snapshot = next
+                    _hasVolumeTriggers.value = next.hasVolumeTriggers
+                }
+        }
+    }
+
+    fun stopObserving() {
+        observerJob?.cancel()
+        observerJob = null
+        snapshot = DispatcherSnapshot()
+        _hasVolumeTriggers.value = false
+    }
+
+    fun canDispatchAppEvents(): Boolean {
+        val snap = snapshot
+        return !snap.loaded || snap.hasAppEventTriggers
+    }
+
+    fun canDispatchNotifications(): Boolean {
+        val snap = snapshot
+        return !snap.loaded || snap.hasNotificationTriggers
+    }
+
+    fun canDispatchVolumeButtons(): Boolean {
+        val snap = snapshot
+        return !snap.loaded || snap.hasVolumeTriggers
+    }
+
+    private fun shouldDispatch(
+        flowId: String,
+        triggerId: String,
+        cooldownMs: Long = DEFAULT_COOLDOWN_MS
+    ): Boolean {
         val key = "$flowId:$triggerId"
         val now = System.currentTimeMillis()
         val prev = lastTriggerTimestamps[key] ?: 0L
         if (now - prev < cooldownMs) return false
         lastTriggerTimestamps[key] = now
+        pruneCooldownsIfNeeded(now = now)
         return true
     }
 
-    private suspend fun isEngineActive(): Boolean =
-        preferencesRepository.getPreferencesOnce().engineEnabled
+    internal fun recordCooldownForTest(key: String, timestamp: Long) {
+        lastTriggerTimestamps[key] = timestamp
+    }
+
+    internal fun cooldownCountForTest(): Int = lastTriggerTimestamps.size
+
+    internal fun hasCooldownForTest(key: String): Boolean = lastTriggerTimestamps.containsKey(key)
+
+    internal fun pruneCooldownsIfNeeded(
+        now: Long = System.currentTimeMillis(),
+        maxEntries: Int = MAX_COOLDOWN_ENTRIES,
+        maxAgeMs: Long = COOLDOWN_MAX_AGE_MS
+    ) {
+        if (lastTriggerTimestamps.size <= maxEntries) return
+        val iterator = lastTriggerTimestamps.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (now - entry.value > maxAgeMs) {
+                iterator.remove()
+            }
+        }
+        if (lastTriggerTimestamps.size > maxEntries) {
+            val toDrop = lastTriggerTimestamps.entries
+                .sortedBy { it.value }
+                .take(lastTriggerTimestamps.size - maxEntries)
+            for (victim in toDrop) {
+                lastTriggerTimestamps.remove(victim.key, victim.value)
+            }
+        }
+    }
+
+    private suspend fun isEngineActive(): Boolean {
+        val snap = snapshot
+        return if (snap.loaded) snap.engineEnabled else preferencesRepository.getPreferencesOnce().engineEnabled
+    }
+
+    private suspend fun resolveActiveFlows(): List<AutomationFlow>? {
+        val snap = snapshot
+        if (snap.loaded) {
+            return if (snap.engineEnabled) snap.enabledFlows else null
+        }
+        return if (preferencesRepository.getPreferencesOnce().engineEnabled) {
+            flowRepository.getEnabledFlowsOnce()
+        } else {
+            null
+        }
+    }
 
     suspend fun dispatchTimeTrigger(flowId: String, triggerId: String) {
-        if (!isEngineActive()) return
-        val flow = flowRepository.getFlowById(flowId) ?: return
+        val snap = snapshot
+        if (snap.loaded) {
+            if (!snap.engineEnabled) return
+        } else if (!isEngineActive()) {
+            return
+        }
+        val flow = (if (snap.loaded) snap.enabledFlows.firstOrNull { it.id == flowId } else null)
+            ?: flowRepository.getFlowById(flowId)
+            ?: return
         if (!flow.isEnabled) return
         val trigger = flow.triggers.filterIsInstance<Trigger.TimeSchedule>()
             .firstOrNull { it.id == triggerId } ?: return
@@ -59,9 +233,10 @@ class TriggerDispatcher(
     }
 
     fun dispatchBatteryLevelChange(previousPercent: Int?, currentPercent: Int, isCharging: Boolean) {
+        val snap = snapshot
+        if (snap.loaded && !snap.hasBatteryLevelTriggers) return
         scope.launch {
-            if (!isEngineActive()) return@launch
-            val enabledFlows = flowRepository.getEnabledFlowsOnce()
+            val enabledFlows = resolveActiveFlows() ?: return@launch
             for (flow in enabledFlows) {
                 for (trigger in flow.triggers.filterIsInstance<Trigger.BatteryState>()) {
                     val matched = when (trigger.mode) {
@@ -93,9 +268,10 @@ class TriggerDispatcher(
     }
 
     fun dispatchChargingStateChange(isPlugged: Boolean, currentPercent: Int) {
+        val snap = snapshot
+        if (snap.loaded && !snap.hasChargingTriggers) return
         scope.launch {
-            if (!isEngineActive()) return@launch
-            val enabledFlows = flowRepository.getEnabledFlowsOnce()
+            val enabledFlows = resolveActiveFlows() ?: return@launch
             val expectedMode = if (isPlugged) {
                 BatteryTriggerMode.CHARGING_PLUGGED
             } else {
@@ -120,10 +296,11 @@ class TriggerDispatcher(
     }
 
     fun dispatchWifiStateChange(connected: Boolean, ssid: String?) {
+        val snap = snapshot
+        if (snap.loaded && !snap.hasWifiTriggers) return
         scope.launch {
-            if (!isEngineActive()) return@launch
+            val enabledFlows = resolveActiveFlows() ?: return@launch
             val cleanSsid = ssid?.trim().orEmpty()
-            val enabledFlows = flowRepository.getEnabledFlowsOnce()
             for (flow in enabledFlows) {
                 for (trigger in flow.triggers.filterIsInstance<Trigger.WifiState>()) {
                     if (trigger.connected != connected) continue
@@ -151,8 +328,15 @@ class TriggerDispatcher(
         triggerId: String,
         entered: Boolean
     ) {
-        if (!isEngineActive()) return
-        val flow = flowRepository.getFlowById(flowId) ?: return
+        val snap = snapshot
+        if (snap.loaded) {
+            if (!snap.engineEnabled) return
+        } else if (!isEngineActive()) {
+            return
+        }
+        val flow = (if (snap.loaded) snap.enabledFlows.firstOrNull { it.id == flowId } else null)
+            ?: flowRepository.getFlowById(flowId)
+            ?: return
         if (!flow.isEnabled) return
         val trigger = flow.triggers.filterIsInstance<Trigger.Geofence>()
             .firstOrNull { it.id == triggerId } ?: return
@@ -172,9 +356,10 @@ class TriggerDispatcher(
 
     fun dispatchAppEvent(packageName: String, launched: Boolean) {
         if (packageName.isBlank()) return
+        val snap = snapshot
+        if (snap.loaded && !snap.hasAppEventTriggers) return
         scope.launch {
-            if (!isEngineActive()) return@launch
-            val enabledFlows = flowRepository.getEnabledFlowsOnce()
+            val enabledFlows = resolveActiveFlows() ?: return@launch
             for (flow in enabledFlows) {
                 for (trigger in flow.triggers.filterIsInstance<Trigger.AppEvent>()) {
                     val matchesPkg = trigger.packageName.equals(packageName, ignoreCase = true)
@@ -195,9 +380,10 @@ class TriggerDispatcher(
     }
 
     fun dispatchNotificationReceived(packageName: String, title: String, text: String) {
+        val snap = snapshot
+        if (snap.loaded && !snap.hasNotificationTriggers) return
         scope.launch {
-            if (!isEngineActive()) return@launch
-            val enabledFlows = flowRepository.getEnabledFlowsOnce()
+            val enabledFlows = resolveActiveFlows() ?: return@launch
             for (flow in enabledFlows) {
                 for (trigger in flow.triggers.filterIsInstance<Trigger.NotificationReceived>()) {
                     val pkgFilter = trigger.packageNameFilter?.trim().orEmpty()
@@ -219,6 +405,8 @@ class TriggerDispatcher(
                                 "trigger_type" to "notification_received"
                             )
                         )
+                        // A single notification should run a flow only once even if several triggers match.
+                        break
                     }
                 }
             }
@@ -226,9 +414,10 @@ class TriggerDispatcher(
     }
 
     fun dispatchVolumeButton(direction: VolumeKeyDirection, pressType: VolumeKeyPressType) {
+        val snap = snapshot
+        if (snap.loaded && !snap.hasVolumeTriggers) return
         scope.launch {
-            if (!isEngineActive()) return@launch
-            val enabledFlows = flowRepository.getEnabledFlowsOnce()
+            val enabledFlows = resolveActiveFlows() ?: return@launch
             for (flow in enabledFlows) {
                 for (trigger in flow.triggers.filterIsInstance<Trigger.VolumeButton>()) {
                     if (trigger.direction == direction &&

@@ -204,14 +204,31 @@ class ConditionEvaluator(private val context: Context) {
 
         val actualNum = actualRaw.toDoubleOrNull()
         val expectedNum = expectedRaw.toDoubleOrNull()
+        val isStringOnlyOp = condition.operator == ComparisonOperator.CONTAINS ||
+            condition.operator == ComparisonOperator.MATCHES_REGEX
 
-        val passed = if (actualNum != null && expectedNum != null && condition.operator != ComparisonOperator.CONTAINS) {
+        var regexErrorDetail: String? = null
+        val passed = if (actualNum != null && expectedNum != null && !isStringOnlyOp) {
             compareNumbers(actualNum, expectedNum, condition.operator)
         } else {
             when (condition.operator) {
                 ComparisonOperator.EQUALS -> actualRaw.equals(expectedRaw, ignoreCase = true)
                 ComparisonOperator.NOT_EQUALS -> !actualRaw.equals(expectedRaw, ignoreCase = true)
                 ComparisonOperator.CONTAINS -> actualRaw.contains(expectedRaw, ignoreCase = true)
+                ComparisonOperator.MATCHES_REGEX -> {
+                    if (expectedRaw.isEmpty()) {
+                        false
+                    } else {
+                        runCatching { Regex(expectedRaw) }.fold(
+                            onSuccess = { it.containsMatchIn(actualRaw) },
+                            onFailure = { err ->
+                                regexErrorDetail =
+                                    "نمط Regex غير صالح «$expectedRaw»: ${err.localizedMessage ?: "خطأ في النمط"}"
+                                false
+                            }
+                        )
+                    }
+                }
                 ComparisonOperator.GREATER_THAN -> actualRaw > expectedRaw
                 ComparisonOperator.LESS_THAN -> actualRaw < expectedRaw
                 ComparisonOperator.GREATER_OR_EQUAL -> actualRaw >= expectedRaw
@@ -221,7 +238,8 @@ class ConditionEvaluator(private val context: Context) {
 
         return ConditionEvaluationResult(
             passed = passed,
-            detail = "المتغير {${condition.variableName}} = «$actualRaw» (${condition.operator.symbol} «$expectedRaw»)."
+            detail = regexErrorDetail
+                ?: "المتغير {${condition.variableName}} = «$actualRaw» (${condition.operator.symbol} «$expectedRaw»)."
         )
     }
 
@@ -233,5 +251,7 @@ class ConditionEvaluator(private val context: Context) {
         ComparisonOperator.GREATER_OR_EQUAL -> a >= b
         ComparisonOperator.LESS_OR_EQUAL -> a <= b
         ComparisonOperator.CONTAINS -> a.toString().contains(b.toString())
+        ComparisonOperator.MATCHES_REGEX ->
+            runCatching { Regex(b.toString()).containsMatchIn(a.toString()) }.getOrDefault(false)
     }
 }

@@ -1,6 +1,8 @@
 package com.example.widget
 
+import android.content.ComponentName
 import android.content.Context
+import android.service.quicksettings.TileService
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,6 +36,7 @@ import androidx.glance.text.TextStyle
 import com.example.MainActivity
 import com.example.MasarApplication
 import com.example.domain.model.AutomationFlow
+import com.example.tile.MasarTileService
 
 private val FlowIdParamKey = ActionParameters.Key<String>("masar_widget_flow_id")
 
@@ -170,7 +173,7 @@ private fun MasarWidgetContent(
                     Spacer(modifier = GlanceModifier.width(6.dp))
 
                     Text(
-                        text = "تشغيل ▶",
+                        text = "تشغيل",
                         style = TextStyle(
                             color = GlanceTheme.colors.onPrimary,
                             fontSize = 11.sp,
@@ -184,7 +187,7 @@ private fun MasarWidgetContent(
                                     actionParametersOf(FlowIdParamKey to flow.id)
                                 )
                             )
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
             }
@@ -213,6 +216,9 @@ class ToggleFlowWidgetAction : ActionCallback {
         val existing = app.container.flowRepository.getFlowById(flowId) ?: return
         app.container.flowRepository.setFlowEnabled(flowId, !existing.isEnabled)
         MasarGlanceWidget.refreshAll(context)
+        runCatching {
+            TileService.requestListeningState(context, ComponentName(context, MasarTileService::class.java))
+        }
     }
 }
 

@@ -8,13 +8,17 @@ import com.example.domain.model.ExecutionLog
 import com.example.domain.model.ExecutionStatus
 import com.example.domain.model.MasarVariable
 import com.example.domain.model.VariableType
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
 class VariableRepository(private val variableDao: VariableDao) {
 
     fun observeAllVariables(): Flow<List<MasarVariable>> =
-        variableDao.observeAllVariables().map { list -> list.map { it.toDomain() } }
+        variableDao.observeAllVariables()
+            .map { list -> list.map { it.toDomain() } }
+            .flowOn(Dispatchers.Default)
 
     suspend fun getAllVariablesOnce(): List<MasarVariable> =
         variableDao.getAllVariablesOnce().map { it.toDomain() }
@@ -54,18 +58,22 @@ class VariableRepository(private val variableDao: VariableDao) {
 class ExecutionLogRepository(private val executionLogDao: ExecutionLogDao) {
 
     fun observeRecentLogs(limit: Int = 200): Flow<List<ExecutionLog>> =
-        executionLogDao.observeRecentLogs(limit).map { list -> list.map { it.toDomain() } }
+        executionLogDao.observeRecentLogs(limit)
+            .map { list -> list.map { it.toDomain() } }
+            .flowOn(Dispatchers.Default)
 
     fun observeLogsByStatus(status: ExecutionStatus, limit: Int = 200): Flow<List<ExecutionLog>> =
-        executionLogDao.observeLogsByStatus(status.name, limit).map { list -> list.map { it.toDomain() } }
+        executionLogDao.observeLogsByStatus(status.name, limit)
+            .map { list -> list.map { it.toDomain() } }
+            .flowOn(Dispatchers.Default)
 
     fun observeLogsForFlow(flowId: String, limit: Int = 50): Flow<List<ExecutionLog>> =
-        executionLogDao.observeLogsForFlow(flowId, limit).map { list -> list.map { it.toDomain() } }
+        executionLogDao.observeLogsForFlow(flowId, limit)
+            .map { list -> list.map { it.toDomain() } }
+            .flowOn(Dispatchers.Default)
 
     suspend fun recordLog(log: ExecutionLog): Long {
-        val id = executionLogDao.insertLog(log.toEntity())
-        executionLogDao.trimOldLogs(keepCount = 500)
-        return id
+        return executionLogDao.insertAndTrimIfNeeded(log.toEntity())
     }
 
     suspend fun clearAllLogs() {

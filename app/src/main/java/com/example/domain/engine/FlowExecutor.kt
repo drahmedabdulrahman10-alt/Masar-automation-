@@ -9,6 +9,7 @@ import com.example.domain.engine.executors.DndExecutor
 import com.example.domain.engine.executors.HttpRequestExecutor
 import com.example.domain.engine.executors.KeepScreenOnExecutor
 import com.example.domain.engine.executors.LaunchAppOrUrlExecutor
+import com.example.domain.engine.executors.SendNotificationExecutor
 import com.example.domain.engine.executors.ShizukuToggleExecutor
 import com.example.domain.engine.executors.TakeScreenshotExecutor
 import com.example.domain.engine.executors.TextToSpeechExecutor
@@ -20,6 +21,7 @@ import com.example.domain.model.ExecutionLog
 import com.example.domain.model.ExecutionStatus
 import com.example.domain.model.ExecutionStepLog
 import com.example.domain.model.FlowAction
+import com.example.domain.model.VariableOperation
 import com.example.domain.model.VariableType
 import com.example.domain.model.arabicSummary
 import kotlinx.coroutines.CancellationException
@@ -58,6 +60,7 @@ class FlowExecutor(
     private val httpRequestExecutor = HttpRequestExecutor(variableRepository)
     private val writeLocalFileExecutor = WriteLocalFileExecutor(context)
     private val shizukuToggleExecutor = ShizukuToggleExecutor(shizukuManager)
+    private val sendNotificationExecutor = SendNotificationExecutor(context)
 
     suspend fun executeFlowById(
         flowId: String,
@@ -98,7 +101,14 @@ class FlowExecutor(
         )
 
         // 2. Evaluate top-level Conditions unless explicitly bypassed
-        if (!bypassConditions && flow.conditions.isNotEmpty()) {
+        if (bypassConditions && flow.conditions.isNotEmpty()) {
+            steps += ExecutionStepLog(
+                stepIndex = steps.size + 1,
+                blockTitle = "تخطي الشروط (وضع التجربة)",
+                status = ExecutionStatus.SUCCESS,
+                detail = "تم تخطي فحص ${flow.conditions.size} شرط بناءً على طلب التشغيل التجريبي."
+            )
+        } else if (!bypassConditions && flow.conditions.isNotEmpty()) {
             val conditionResults = flow.conditions.map { condition ->
                 val res = conditionEvaluator.evaluate(condition, execContext)
                 steps += ExecutionStepLog(
@@ -251,17 +261,44 @@ class FlowExecutor(
                             detail = "اسم المتغير فارغ، تم التخطي."
                         )
                     } else {
-                        val rawValue = execContext.interpolate(action.valueTemplate)
-                        val normalizedValue = normalizeVariableValue(rawValue, action.type)
+                        val rawOperand = execContext.interpolate(action.valueTemplate)
+                        val currentRaw = execContext.getVariable(varName).orEmpty()
+                        val (normalizedValue, persistType) = when (action.operation) {
+                            VariableOperation.SET ->
+                                normalizeVariableValue(rawOperand, action.type) to action.type
+
+                            VariableOperation.INCREMENT, VariableOperation.DECREMENT -> {
+                                val currentNum = currentRaw.trim().toDoubleOrNull() ?: 0.0
+                                val delta = rawOperand.trim().ifEmpty { "1" }.toDoubleOrNull() ?: 1.0
+                                val res = if (action.operation == VariableOperation.INCREMENT) {
+                                    currentNum + delta
+                                } else {
+                                    currentNum - delta
+                                }
+                                val isWhole = action.type == VariableType.INT ||
+                                    (res % 1.0 == 0.0 && !currentRaw.contains('.') && !rawOperand.contains('.'))
+                                val formatted = if (isWhole) res.toLong().toString() else res.toString()
+                                val targetType = if (action.type == VariableType.INT) {
+                                    VariableType.INT
+                                } else {
+                                    VariableType.STRING
+                                }
+                                formatted to targetType
+                            }
+
+                            VariableOperation.APPEND ->
+                                (currentRaw + rawOperand)
+                                    .take(HttpRequestExecutor.MAX_STORED_RESPONSE_CHARS) to VariableType.STRING
+                        }
                         execContext.setVariable(varName, normalizedValue)
                         if (action.persistent) {
-                            variableRepository.setVariable(varName, normalizedValue, action.type)
+                            variableRepository.setVariable(varName, normalizedValue, persistType)
                         }
                         steps += ExecutionStepLog(
                             stepIndex = steps.size + 1,
                             blockTitle = action.arabicSummary(),
                             status = ExecutionStatus.SUCCESS,
-                            detail = "تم تعيين {$varName} = «$normalizedValue» (${if (action.persistent) "محفوظ في قاعدة البيانات" else "محلي"})."
+                            detail = "أصبحت قيمة {$varName} = «${normalizedValue.take(80)}» (${if (action.persistent) "محفوظ في قاعدة البيانات" else "محلي"})."
                         )
                     }
                 }
@@ -338,6 +375,7 @@ class FlowExecutor(
         is FlowAction.HttpRequest -> httpRequestExecutor.execute(action, execContext)
         is FlowAction.WriteLocalFile -> writeLocalFileExecutor.execute(action, execContext)
         is FlowAction.ShizukuSystemToggle -> shizukuToggleExecutor.execute(action, execContext)
+        is FlowAction.SendNotification -> sendNotificationExecutor.execute(action, execContext)
         is FlowAction.WaitDelay,
         is FlowAction.SetVariable,
         is FlowAction.IfElseBlock,

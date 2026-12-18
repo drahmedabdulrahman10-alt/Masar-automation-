@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DataObject
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -59,6 +60,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.clickable
+import com.example.domain.model.MasarVariable
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -85,6 +88,7 @@ fun SettingsScreen(
     onDeleteVariable: (String) -> Unit,
     onExportBackup: (Uri) -> Unit,
     onImportBackup: (Uri, RestoreMode) -> Unit,
+    onImportFromClipboard: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -103,6 +107,7 @@ fun SettingsScreen(
 
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var showAddVariableDialog by remember { mutableStateOf(false) }
+    var editingVariable by remember { mutableStateOf<MasarVariable?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -200,12 +205,8 @@ fun SettingsScreen(
                         onAction = { PermissionsHealthChecker.openBatteryOptimizationSettings(context) }
                     )
                     PermissionRowItem(
-                        title = "الموقع الجغرافي والسياج الجغرافي",
-                        subtitle = if (health.fineLocationGranted && !health.backgroundLocationGranted) {
-                            "الموقع الدقيق مفعّل • يُفضّل السماح «طوال الوقت» للسياج الجغرافي"
-                        } else {
-                            "لمحفّز الدخول/الخروج من موقع واسم شبكة Wi-Fi"
-                        },
+                        title = "الموقع الدقيق (أثناء الاستخدام)",
+                        subtitle = "لمحفّز الدخول/الخروج من موقع واسم شبكة Wi-Fi وزر «استخدام موقعي الحالي»",
                         granted = health.fineLocationGranted,
                         actionLabel = if (health.fineLocationGranted) "الإعدادات" else "منح",
                         onAction = {
@@ -220,6 +221,40 @@ fun SettingsScreen(
                                 PermissionsHealthChecker.openAppDetailsSettings(context)
                             }
                         }
+                    )
+                    PermissionRowItem(
+                        title = "الموقع في الخلفية «طوال الوقت»",
+                        subtitle = when {
+                            health.backgroundLocationGranted -> "السياج الجغرافي جاهز للعمل والتطبيق مغلق"
+                            !health.fineLocationGranted -> "امنح الموقع الدقيق أولاً ثم اختر «السماح طوال الوقت»"
+                            else -> "ضروري للسياج الجغرافي: افتح الأذونات ← الموقع ← «السماح طوال الوقت»"
+                        },
+                        granted = health.backgroundLocationGranted,
+                        actionLabel = "السماح طوال الوقت",
+                        onAction = {
+                            if (!health.fineLocationGranted) {
+                                locationPermissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION
+                                    )
+                                )
+                            } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+                                locationPermissionLauncher.launch(
+                                    arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                                )
+                            } else {
+                                // Android 11+: the system only allows granting this from the app's settings page.
+                                PermissionsHealthChecker.openAppDetailsSettings(context)
+                            }
+                        }
+                    )
+                    PermissionRowItem(
+                        title = "العرض فوق التطبيقات الأخرى (اختياري)",
+                        subtitle = "يسمح لـ«مسار» بفتح التطبيقات مباشرة من الخلفية. بدونه يُرسَل لك إشعار تضغط عليه لفتح التطبيق.",
+                        granted = health.overlayGranted,
+                        actionLabel = "تفعيل",
+                        onAction = { PermissionsHealthChecker.openOverlaySettings(context) }
                     )
                     PermissionRowItem(
                         title = "المنبّهات الدقيقة (Exact Alarms)",
@@ -349,7 +384,10 @@ fun SettingsScreen(
                     } else {
                         state.variables.forEach { variable ->
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { editingVariable = variable }
+                                    .testTag("variable_row_${variable.name}"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -421,6 +459,16 @@ fun SettingsScreen(
                             Text("استيراد JSON")
                         }
                     }
+                    OutlinedButton(
+                        onClick = onImportFromClipboard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("import_clipboard_json_button")
+                    ) {
+                        Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("لصق واستيراد JSON من الحافظة")
+                    }
                 }
             }
 
@@ -437,7 +485,7 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.labelLarge
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            state.flows.take(5).forEach { flow ->
+                            state.flows.forEach { flow ->
                                 val selected = state.preferences.quickTileFlowId == flow.id
                                 FilterChip(
                                     selected = selected,
@@ -489,10 +537,22 @@ fun SettingsScreen(
 
     if (showAddVariableDialog) {
         AddVariableDialog(
+            initial = null,
             onDismiss = { showAddVariableDialog = false },
             onSave = { name, value, type ->
                 onSaveVariable(name, value, type)
                 showAddVariableDialog = false
+            }
+        )
+    }
+
+    editingVariable?.let { variable ->
+        AddVariableDialog(
+            initial = variable,
+            onDismiss = { editingVariable = null },
+            onSave = { name, value, type ->
+                onSaveVariable(name, value, type)
+                editingVariable = null
             }
         )
     }
@@ -578,23 +638,25 @@ private fun PermissionRowItem(
 
 @Composable
 private fun AddVariableDialog(
+    initial: MasarVariable?,
     onDismiss: () -> Unit,
     onSave: (String, String, VariableType) -> Unit
 ) {
-    var name by remember { mutableStateOf("") }
-    var value by remember { mutableStateOf("") }
-    var type by remember { mutableStateOf(VariableType.STRING) }
+    var name by remember(initial) { mutableStateOf(initial?.name.orEmpty()) }
+    var value by remember(initial) { mutableStateOf(initial?.value.orEmpty()) }
+    var type by remember(initial) { mutableStateOf(initial?.type ?: VariableType.STRING) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("متغير دائم جديد") },
+        title = { Text(if (initial == null) "متغير دائم جديد" else "تعديل المتغير") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("اسم المتغير (بالإنجليزية بدون مسافات)") },
+                    label = { Text("اسم المتغير (حروف عربية أو إنجليزية وأرقام و _ بدون مسافات)") },
                     singleLine = true,
+                    readOnly = initial != null,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(

@@ -20,6 +20,7 @@ class MasarApplication : Application() {
         createNotificationChannels()
         container = MasarContainer(this)
         container.shizukuManager.registerListeners()
+        container.triggerDispatcher.startObserving()
         container.triggerCoordinator.startObserving()
     }
 
@@ -43,6 +44,15 @@ class MasarApplication : Application() {
             description = getString(R.string.channel_alerts_desc)
         }
 
+        val launchChannel = NotificationChannel(
+            CHANNEL_LAUNCH_ID,
+            getString(R.string.channel_launch_name),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = getString(R.string.channel_launch_desc)
+        }
+
+        manager.createNotificationChannel(launchChannel)
         manager.createNotificationChannel(engineChannel)
         manager.createNotificationChannel(alertsChannel)
     }
@@ -50,5 +60,6 @@ class MasarApplication : Application() {
     companion object {
         const val CHANNEL_ENGINE_ID = "masar_engine_channel"
         const val CHANNEL_ALERTS_ID = "masar_alerts_channel"
+        const val CHANNEL_LAUNCH_ID = "masar_launch_channel"
     }
 }

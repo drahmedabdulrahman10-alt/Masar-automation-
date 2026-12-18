@@ -43,6 +43,9 @@ class ExecutionContext(
 
     fun interpolate(template: String): String = VariableInterpolator.interpolate(template, variables)
 
+    fun interpolateForShell(template: String): String =
+        VariableInterpolator.interpolateForShell(template, variables)
+
     companion object {
         private val dateFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US)
         private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
@@ -87,7 +90,13 @@ class ExecutionContext(
  * Replaces `{variable_name}` placeholders in text templates with live values.
  */
 object VariableInterpolator {
-    private val placeholderRegex = Regex("\\{([a-zA-Z0-9_]+)\\}")
+    private val placeholderRegex = Regex("\\{([\\p{L}\\p{N}_]+)\\}")
+
+    private enum class ShellQuoteState {
+        UNQUOTED,
+        SINGLE_QUOTED,
+        DOUBLE_QUOTED
+    }
 
     fun interpolate(template: String, variables: Map<String, String>): String {
         if (!template.contains('{')) return template
@@ -96,4 +105,129 @@ object VariableInterpolator {
             variables[key] ?: match.value
         }
     }
+
+    /**
+     * Context-aware POSIX `sh` safe interpolation: guarantees every substituted `{var}` value
+     * is treated strictly as literal data (never evaluated as shell syntax, command substitution,
+     * or extra arguments), regardless of whether `{var}` appears unquoted, single-quoted, or double-quoted.
+     */
+    fun interpolateForShell(template: String, variables: Map<String, String>): String {
+        if (!template.contains('{')) return template
+
+        val out = StringBuilder(template.length + 32)
+        var state = ShellQuoteState.UNQUOTED
+        var index = 0
+
+        while (index < template.length) {
+            val ch = template[index]
+
+            if (ch == '\\' && state != ShellQuoteState.SINGLE_QUOTED) {
+                out.append(ch)
+                if (index + 1 < template.length) {
+                    out.append(template[index + 1])
+                    index += 2
+                } else {
+                    index++
+                }
+                continue
+            }
+
+            when (state) {
+                ShellQuoteState.UNQUOTED -> when (ch) {
+                    '\'' -> {
+                        state = ShellQuoteState.SINGLE_QUOTED
+                        out.append(ch)
+                        index++
+                    }
+                    '"' -> {
+                        state = ShellQuoteState.DOUBLE_QUOTED
+                        out.append(ch)
+                        index++
+                    }
+                    '{' -> {
+                        val match = placeholderRegex.matchAt(template, index)
+                        if (match != null) {
+                            val key = match.groupValues[1]
+                            val value = variables[key]
+                            if (value != null) {
+                                out.append('\'').append(escapeSingleQuoted(value)).append('\'')
+                            } else {
+                                out.append(match.value)
+                            }
+                            index = match.range.last + 1
+                        } else {
+                            out.append(ch)
+                            index++
+                        }
+                    }
+                    else -> {
+                        out.append(ch)
+                        index++
+                    }
+                }
+
+                ShellQuoteState.SINGLE_QUOTED -> when (ch) {
+                    '\'' -> {
+                        state = ShellQuoteState.UNQUOTED
+                        out.append(ch)
+                        index++
+                    }
+                    '{' -> {
+                        val match = placeholderRegex.matchAt(template, index)
+                        if (match != null) {
+                            val key = match.groupValues[1]
+                            val value = variables[key]
+                            if (value != null) {
+                                out.append(escapeSingleQuoted(value))
+                            } else {
+                                out.append(match.value)
+                            }
+                            index = match.range.last + 1
+                        } else {
+                            out.append(ch)
+                            index++
+                        }
+                    }
+                    else -> {
+                        out.append(ch)
+                        index++
+                    }
+                }
+
+                ShellQuoteState.DOUBLE_QUOTED -> when (ch) {
+                    '"' -> {
+                        state = ShellQuoteState.UNQUOTED
+                        out.append(ch)
+                        index++
+                    }
+                    '{' -> {
+                        val match = placeholderRegex.matchAt(template, index)
+                        if (match != null) {
+                            val key = match.groupValues[1]
+                            val value = variables[key]
+                            if (value != null) {
+                                // Break out of "...", append POSIX single-quoted literal, then resume "..."
+                                out.append("\"'").append(escapeSingleQuoted(value)).append("'\"")
+                            } else {
+                                out.append(match.value)
+                            }
+                            index = match.range.last + 1
+                        } else {
+                            out.append(ch)
+                            index++
+                        }
+                    }
+                    else -> {
+                        out.append(ch)
+                        index++
+                    }
+                }
+            }
+        }
+
+        return out.toString()
+    }
+
+    fun escapeSingleQuoted(raw: String): String =
+        raw.replace("\u0000", "").replace("'", "'\\''")
 }
