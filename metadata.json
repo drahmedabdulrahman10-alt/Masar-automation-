@@ -1,0 +1,6 @@
+{
+  "name": "مسار",
+  "description": "تطبيق أتمتة شخصي متقدم يراعي الخصوصية لنظام أندرويد باللغة العربية مع دعم Shizuku",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

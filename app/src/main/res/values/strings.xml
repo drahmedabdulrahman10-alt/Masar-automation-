@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">مسار</string>
+    <string name="app_subtitle">أتمتة شخصية ذكية تحترم خصوصيتك</string>
+
+    <!-- System Service Labels & Descriptions -->
+    <string name="accessibility_service_label">محرك مسار لإمكانية الوصول</string>
+    <string name="accessibility_service_description">يسمح لتطبيق مسار برصد فتح أو إغلاق التطبيقات، والتقاط ضغطات أزرار الصوت، وتنفيذ النقر التلقائي أو لقطات الشاشة للمهام التي تنشئها بنفسك فقط. جميع البيانات تبقى محلياً على جهازك.</string>
+    <string name="notification_listener_label">مستشعر إشعارات مسار</string>
+    <string name="qs_tile_label">مهمة مسار</string>
+    <string name="widget_description">تشغيل وتبديل مهام مسار المفضلة بنقرة واحدة من الشاشة الرئيسية</string>
+
+    <!-- Notification Channels -->
+    <string name="channel_engine_name">محرك مسار النشط</string>
+    <string name="channel_engine_desc">إشعار خفيف يحافظ على عمل مستشعرات الأتمتة الفورية في الخلفية</string>
+    <string name="channel_alerts_name">تنبيهات تنفيذ المهام</string>
+    <string name="channel_alerts_desc">إشعارات نتائج تنفيذ المهام أو التنبيهات المخصصة</string>
+</resources>

@@ -1,0 +1,213 @@
+package com.example.domain.engine
+
+import android.content.Context
+import android.content.pm.PackageManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import rikka.shizuku.Shizuku
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+
+enum class ShizukuStatus(val arabicLabel: String) {
+    NOT_INSTALLED("تطبيق Shizuku غير مثبّت"),
+    STOPPED("خدمة Shizuku متوقفة"),
+    PERMISSION_REQUIRED("بانتظار منح إذن Shizuku"),
+    UNSUPPORTED_VERSION("إصدار Shizuku قديم وغير مدعوم"),
+    READY("متصل وجاهز")
+}
+
+data class ShizukuCommandResult(
+    val success: Boolean,
+    val exitCode: Int,
+    val output: String,
+    val errorMessage: String? = null
+)
+
+/**
+ * Manages Shizuku non-root privileged binder lifecycle, permissions, and safe shell execution.
+ */
+class ShizukuManager(private val context: Context) {
+
+    companion object {
+        const val SHIZUKU_PACKAGE_NAME = "moe.shizuku.privileged.api"
+        const val SHIZUKU_PERMISSION_REQUEST_CODE = 4091
+        private const val COMMAND_TIMEOUT_SECONDS = 8L
+    }
+
+    private val _status = MutableStateFlow(ShizukuStatus.STOPPED)
+    val status: StateFlow<ShizukuStatus> = _status.asStateFlow()
+
+    private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+        refreshStatus()
+    }
+
+    private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        refreshStatus()
+    }
+
+    private val permissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode == SHIZUKU_PERMISSION_REQUEST_CODE) {
+            refreshStatus()
+        }
+    }
+
+    private var listenersRegistered = false
+
+    fun registerListeners() {
+        if (listenersRegistered) {
+            refreshStatus()
+            return
+        }
+        runCatching {
+            Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
+            Shizuku.addBinderDeadListener(binderDeadListener)
+            Shizuku.addRequestPermissionResultListener(permissionResultListener)
+            listenersRegistered = true
+        }
+        refreshStatus()
+    }
+
+    fun unregisterListeners() {
+        if (!listenersRegistered) return
+        runCatching {
+            Shizuku.removeBinderReceivedListener(binderReceivedListener)
+            Shizuku.removeBinderDeadListener(binderDeadListener)
+            Shizuku.removeRequestPermissionResultListener(permissionResultListener)
+        }
+        listenersRegistered = false
+    }
+
+    fun isShizukuAppInstalled(): Boolean {
+        return runCatching {
+            context.packageManager.getPackageInfo(SHIZUKU_PACKAGE_NAME, 0)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun refreshStatus(): ShizukuStatus {
+        val current = computeStatus()
+        _status.value = current
+        return current
+    }
+
+    private fun computeStatus(): ShizukuStatus {
+        val binderAlive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        if (!binderAlive) {
+            return if (isShizukuAppInstalled()) ShizukuStatus.STOPPED else ShizukuStatus.NOT_INSTALLED
+        }
+        return runCatching {
+            if (Shizuku.isPreV11()) {
+                ShizukuStatus.UNSUPPORTED_VERSION
+            } else if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                ShizukuStatus.READY
+            } else {
+                ShizukuStatus.PERMISSION_REQUIRED
+            }
+        }.getOrDefault(ShizukuStatus.STOPPED)
+    }
+
+    fun requestPermission(): Boolean {
+        val current = refreshStatus()
+        if (current == ShizukuStatus.READY) return true
+        if (current != ShizukuStatus.PERMISSION_REQUIRED) return false
+        return runCatching {
+            if (!Shizuku.shouldShowRequestPermissionRationale()) {
+                Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST_CODE)
+            } else {
+                Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST_CODE)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Executes a shell command via Shizuku's privileged process API with strict timeout
+     * and graceful Arabic fallback diagnostics when Shizuku is unavailable.
+     */
+    suspend fun executeShellCommand(command: String): ShizukuCommandResult = withContext(Dispatchers.IO) {
+        val trimmed = command.trim()
+        if (trimmed.isEmpty()) {
+            return@withContext ShizukuCommandResult(
+                success = false,
+                exitCode = -1,
+                output = "",
+                errorMessage = "أمر Shizuku فارغ."
+            )
+        }
+
+        val currentStatus = refreshStatus()
+        if (currentStatus != ShizukuStatus.READY) {
+            return@withContext ShizukuCommandResult(
+                success = false,
+                exitCode = -1,
+                output = "",
+                errorMessage = when (currentStatus) {
+                    ShizukuStatus.NOT_INSTALLED -> "تطبيق Shizuku غير مثبّت على الجهاز. يرجى تثبيته وتفعيله أولاً."
+                    ShizukuStatus.STOPPED -> "خدمة Shizuku غير نشطة حالياً. افتح تطبيق Shizuku واضغط «بدء»."
+                    ShizukuStatus.PERMISSION_REQUIRED -> "لم يتم منح مسار صلاحية Shizuku. افتح الإعدادات واضغط «منح الإذن»."
+                    ShizukuStatus.UNSUPPORTED_VERSION -> "إصدار Shizuku المثبت قديم. يرجى التحديث إلى الإصدار الأحدث."
+                    ShizukuStatus.READY -> ""
+                }
+            )
+        }
+
+        runCatching {
+            val newProcessMethod = Shizuku::class.java.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java
+            ).apply {
+                isAccessible = true
+            }
+
+            val process = newProcessMethod.invoke(
+                null,
+                arrayOf("sh", "-c", trimmed),
+                null,
+                null
+            ) as Process
+
+            val stdout = BufferedReader(InputStreamReader(process.inputStream)).use { it.readText().trim() }
+            val stderr = BufferedReader(InputStreamReader(process.errorStream)).use { it.readText().trim() }
+
+            val finished = process.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroy()
+                return@withContext ShizukuCommandResult(
+                    success = false,
+                    exitCode = -2,
+                    output = stdout,
+                    errorMessage = "انتهت مهلة تنفيذ أمر Shizuku ($COMMAND_TIMEOUT_SECONDS ثوانٍ)."
+                )
+            }
+
+            val code = process.exitValue()
+            if (code == 0) {
+                ShizukuCommandResult(
+                    success = true,
+                    exitCode = 0,
+                    output = stdout.ifBlank { "تم التنفيذ بنجاح" }
+                )
+            } else {
+                ShizukuCommandResult(
+                    success = false,
+                    exitCode = code,
+                    output = stdout,
+                    errorMessage = stderr.ifBlank { "فشل الأمر برمز خروج $code" }
+                )
+            }
+        }.getOrElse { error ->
+            ShizukuCommandResult(
+                success = false,
+                exitCode = -3,
+                output = "",
+                errorMessage = "تعذر الاتصال بـ Shizuku: ${error.cause?.localizedMessage ?: error.localizedMessage ?: "خطأ غير متوقع"}"
+            )
+        }
+    }
+}
